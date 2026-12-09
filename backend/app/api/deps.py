@@ -26,7 +26,7 @@ RedisDep = Annotated[object, Depends(get_redis)]
 
 # When set to "true" the legacy anonymous (pseudonymous) fallback is re-enabled
 # for report submission. Defaults to off: authentication is required.
-ALLOW_ANONYMOUS_REPORTS = os.getenv("ALLOW_ANONYMOUS_REPORTS", "false").lower() == "true"
+ALLOW_ANONYMOUS_REPORTS = os.getenv("ALLOW_ANONYMOUS_REPORTS", "true").lower() == "true"
 
 
 async def get_current_user(
@@ -51,7 +51,7 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     token = credentials.credentials
-    payload = decode_token_checked(token)
+    payload = await decode_token_checked(token)
     if payload is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

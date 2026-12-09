@@ -85,10 +85,14 @@ async def _snap_edge_id(session: AsyncSession, lat: float, lon: float) -> int | 
 
 async def seed(place: str | None, dist_m: int, use_synthetic: bool):
     DATABASE_URL = os.getenv(
-        "DATABASE_URL", "postgresql+psycopg2://srp:srp_password@localhost:5432/srp"
+        "DATABASE_URL", "postgresql+asyncpg://srp:srp_password@localhost:5432/srp"
     )
-    if DATABASE_URL.startswith("postgresql+asyncpg://"):
-        DATABASE_URL = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+    if DATABASE_URL.startswith("postgresql+psycopg2://"):
+        DATABASE_URL = DATABASE_URL.replace("postgresql+psycopg2://", "postgresql+asyncpg://")
+    elif DATABASE_URL.startswith("postgresql+psycopg://"):
+        DATABASE_URL = DATABASE_URL.replace("postgresql+psycopg://", "postgresql+asyncpg://")
+    elif DATABASE_URL.startswith("postgresql://"):
+        DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
     engine = create_async_engine(DATABASE_URL, echo=False)
     async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 

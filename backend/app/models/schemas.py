@@ -36,8 +36,10 @@ class User(Base):
     pseudonym = Column(String(64), unique=True, nullable=False, index=True)
     email = Column(String(255), unique=True, nullable=True, index=True)
     password_hash = Column(String(255), nullable=True)
+    role = Column(String(32), default="user", nullable=False)  # user | moderator
     is_active = Column(Boolean, default=True, nullable=False)
-    consent = Column(Boolean, default=False, nullable=False)
+    consent = Column(Boolean, default=False, nullable=False)  # DPDP Act consent
+    consent_at = Column(DateTime(timezone=True), nullable=True)
     google_sub = Column(String(255), unique=True, nullable=True, index=True)
     auth_provider = Column(String(32), default="local", nullable=False)
     reputation = Column(Float, default=1.0, nullable=False)

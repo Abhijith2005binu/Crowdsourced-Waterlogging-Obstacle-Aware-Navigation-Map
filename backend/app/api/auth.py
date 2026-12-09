@@ -20,6 +20,7 @@ from sqlalchemy import select
 from app.api.deps import SessionDep, get_current_user, require_moderator
 from app.models.schemas import User
 from app.services.auth import (
+    JWT_ALGORITHM,
     JWT_SECRET,
     create_access_token,
     create_refresh_token,
@@ -97,11 +98,12 @@ async def register(session: SessionDep, payload: RegisterRequest):
         password_hash=hash_password(payload.password),
         role="user",
         is_active=True,
-        dpdp_consent=payload.dpdp_consent,
-        dpdp_consent_at=datetime.now(timezone.utc) if payload.dpdp_consent else None,
+        consent=payload.dpdp_consent,
+        consent_at=datetime.now(timezone.utc) if payload.dpdp_consent else None,
+        auth_provider="local",
     )
     session.add(user)
-    await session.flush()
+    await session.commit()
     await session.refresh(user)
     return _issue_tokens(user)
 
@@ -166,10 +168,12 @@ async def google_login(session: SessionDep, payload: GoogleRequest):
             password_hash=None,
             role="user",
             is_active=True,
-            dpdp_consent=False,
+            consent=False,
+            auth_provider="google",
+            google_sub=idinfo.get("sub"),
         )
         session.add(user)
-        await session.flush()
+        await session.commit()
         await session.refresh(user)
     return _issue_tokens(user)
 
@@ -252,7 +256,9 @@ async def get_me(
         "email": db_user.email,
         "role": db_user.role,
         "is_active": db_user.is_active,
-        "dpdp_consent": db_user.dpdp_consent,
+        "consent": db_user.consent,
+        "consent_at": db_user.consent_at.isoformat() if db_user.consent_at else None,
+        "auth_provider": db_user.auth_provider,
         "reputation": db_user.reputation,
         "report_count": db_user.report_count,
         "created_at": db_user.created_at.isoformat() if db_user.created_at else None,

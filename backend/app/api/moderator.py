@@ -64,6 +64,7 @@ async def moderator_decide(
     cluster_id: int,
     payload: ModeratorDecision,
     session: SessionDep,
+    moderator: ModeratorDep,
 ):
     cluster = await session.get(HazardCluster, cluster_id)
     if not cluster:

@@ -14,9 +14,11 @@ config = context.config
 # Override sqlalchemy.url from env if present
 db_url = os.getenv("DATABASE_URL")
 if db_url:
-    # Alembic uses a synchronous engine; psycopg v3 is async-only,
-    # so convert the async dialect to psycopg2 for Alembic.
-    db_url = db_url.replace("postgresql+psycopg://", "postgresql+psycopg2://")
+    # Alembic uses a synchronous engine; convert async dialects to psycopg2.
+    db_url = (
+        db_url.replace("postgresql+psycopg://", "postgresql+psycopg2://")
+        .replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+    )
     config.set_main_option("sqlalchemy.url", db_url)
 
 if config.config_file_name is not None:

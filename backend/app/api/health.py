@@ -7,7 +7,8 @@ GET /health/ready  - readiness probe (DB + Redis reachable)
 
 import time
 
-from fastapi import APIRouter, JSONResponse
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.deps import SessionDep
