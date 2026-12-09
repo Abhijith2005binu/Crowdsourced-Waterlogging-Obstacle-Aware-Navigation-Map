@@ -1,0 +1,179 @@
+"""SRP FastAPI application — production entry point.
+
+REST routers:
+  /api/v1/reports          POST  - submit crowdsourced report (multipart)
+  /api/v1/hazards/nearby   GET   - PostGIS ST_DWithin nearby hazards
+  /api/v1/route            POST  - fastest vs safest routing
+  /api/v1/predictions/future GET - future risk forecast
+  /api/v1/moderator/queue  GET   - borderline/flagged clusters
+  /api/v1/alerts           WS    - live nearby hazard alerts
+  /auth/token              POST  - pseudonymous JWT
+"""
+
+import logging
+import os
+from contextlib import asynccontextmanager
+from typing import Optional
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.models.schemas import Base
+from app.services.redis_client import close_redis
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logger = logging.getLogger("srp")
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+DATABASE_URL = os.getenv(
+    "DATABASE_URL", "postgresql+psycopg2://srp:srp_password@localhost:5432/srp"
+)
+# psycopg2 is the sync driver; SQLAlchemy wraps it in async via greenlet.
+# asyncpg URLs are also accepted and passed through as-is.
+if DATABASE_URL.startswith("postgresql+asyncpg://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql+asyncpg://", "postgresql+psycopg2://")
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
+JWT_ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+PORT = int(os.getenv("PORT", "8000"))
+ML_MODEL_PATH = os.getenv("ML_MODEL_PATH", "./ml_models/model.onnx")
+
+# ---------------------------------------------------------------------------
+# Database engine / session (module-level for deps)
+# ---------------------------------------------------------------------------
+engine = create_async_engine(DATABASE_URL, echo=False, pool_pre_ping=True)
+async_session = sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+async def get_session() -> AsyncSession:
+    async with async_session() as session:
+        yield session
+
+
+# ---------------------------------------------------------------------------
+# Lifespan
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    logger.info("Database tables ensured.")
+    yield
+    # Shutdown
+    await engine.dispose()
+    await close_redis()
+    logger.info("Shutdown complete.")
+
+
+# ---------------------------------------------------------------------------
+# App
+# ---------------------------------------------------------------------------
+app = FastAPI(
+    title="SRP — Waterlogging & Obstacle-Aware Navigation Map",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
+
+# CORS — restrict in production via CORS_ORIGINS env
+cors_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins if cors_origins != ["*"] else ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+allowed_hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "*").split(",") if h.strip()]
+if allowed_hosts != ["*"]:
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+
+# ---------------------------------------------------------------------------
+# WebSocket connection manager (live nearby hazard alerts)
+# ---------------------------------------------------------------------------
+class ConnectionManager:
+    def __init__(self) -> None:
+        self.active: dict[str, list[tuple]] = {}
+
+    async def connect(self, websocket, client_id: str, bbox: str | None = None):
+        await websocket.accept()
+        self.active.setdefault(client_id, []).append((websocket, bbox))
+
+    def disconnect(self, websocket, client_id: str):
+        if client_id in self.active:
+            self.active[client_id] = [
+                (ws, b) for ws, b in self.active[client_id] if ws is not websocket
+            ]
+            if not self.active[client_id]:
+                del self.active[client_id]
+
+    async def broadcast(self, message: dict, bbox: str | None = None):
+        import json
+        payload = json.dumps(message)
+        dead = []
+        for client_id, conns in list(self.active.items()):
+            for ws, sub_bbox in conns:
+                if bbox is not None and sub_bbox is not None and sub_bbox != bbox:
+                    continue
+                try:
+                    await ws.send_text(payload)
+                except Exception:
+                    dead.append((ws, client_id))
+        for ws, client_id in dead:
+            self.disconnect(ws, client_id)
+
+
+manager = ConnectionManager()
+
+
+# ---------------------------------------------------------------------------
+# Exception handlers
+# ---------------------------------------------------------------------------
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    logger.exception("Unhandled error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "type": type(exc).__name__},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Routers
+# ---------------------------------------------------------------------------
+from app.api import reports, hazards, routing, predictions, moderator, alerts, auth, demo  # noqa: E402
+
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+
+app.include_router(auth.router, prefix="/auth", tags=["auth"])
+app.include_router(reports.router, prefix="/api/v1", tags=["reports"])
+app.include_router(hazards.router, prefix="/api/v1", tags=["hazards"])
+app.include_router(routing.router, prefix="/api/v1", tags=["routing"])
+app.include_router(predictions.router, prefix="/api/v1", tags=["predictions"])
+app.include_router(moderator.router, prefix="/api/v1", tags=["moderator"])
+app.include_router(alerts.router, prefix="/api/v1", tags=["alerts"])
+app.include_router(demo.router, prefix="/api/v1", tags=["demo"])
+
+
+# ---------------------------------------------------------------------------
+# Health
+# ---------------------------------------------------------------------------
+@app.get("/health", tags=["health"])
+async def health():
+    return {"status": "ok", "service": "srp-backend", "version": "1.0.0"}

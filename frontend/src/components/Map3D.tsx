@@ -1,0 +1,582 @@
+"use client";
+
+import { useEffect, useRef, useState, useCallback } from "react";
+import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import { Box, Layers } from "lucide-react";
+
+export interface Hazard {
+  id: number;
+  lat: number;
+  lon: number;
+  distance_m?: number;
+  obstacle_type: string;
+  severity: string;
+  status: string;
+  trust: number;
+  support: number;
+  confirmations?: number;
+  clear_votes?: number;
+  updated_at?: string | null;
+}
+
+export interface RouteFeature {
+  id: string;
+  coords: [number, number][]; // [lon, lat]
+  cost_m: number;
+  label: string;
+}
+
+const STATUS_COLOR: Record<string, string> = {
+  UNVERIFIED: "#94a3b8",
+  PROVISIONAL: "#f59e0b",
+  TRUSTED: "#ef4444",
+  RESOLVED: "#8b5cf6",
+};
+
+function bearingBetween(p1: [number, number], p2: [number, number]): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+  const lon1 = toRad(p1[0]);
+  const lat1 = toRad(p1[1]);
+  const lon2 = toRad(p2[0]);
+  const lat2 = toRad(p2[1]);
+  const y = Math.sin(lon2 - lon1) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+export default function Map3D({
+  hazards = [],
+  routes = [],
+  heatmapData = null,
+  showHeatmap = false,
+  pickMode = null,
+  driving = false,
+  flyToTarget = null,
+  originPoint = null,
+  destPoint = null,
+  onHazardClick,
+  onMapPick,
+  onCenterChange,
+  onDriveFinish,
+}: {
+  hazards?: Hazard[];
+  routes?: RouteFeature[];
+  heatmapData?: GeoJSON.FeatureCollection | null;
+  showHeatmap?: boolean;
+  pickMode?: "origin" | "destination" | "report" | null;
+  driving?: boolean;
+  flyToTarget?: { lat: number; lon: number; zoom?: number; ts?: number } | null;
+  originPoint?: [number, number] | null; // [lon, lat]
+  destPoint?: [number, number] | null;   // [lon, lat]
+  onHazardClick?: (h: Hazard) => void;
+  onMapPick?: (lat: number, lon: number) => void;
+  onCenterChange?: (lat: number, lon: number) => void;
+  onDriveFinish?: () => void;
+}) {
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const hazardsRef = useRef(hazards);
+  const routesRef = useRef(routes);
+  const pickModeRef = useRef(pickMode);
+  const onMapPickRef = useRef(onMapPick);
+  const onHazardClickRef = useRef(onHazardClick);
+  const onCenterChangeRef = useRef(onCenterChange);
+  const onDriveFinishRef = useRef(onDriveFinish);
+
+  hazardsRef.current = hazards;
+  routesRef.current = routes;
+  pickModeRef.current = pickMode;
+  onMapPickRef.current = onMapPick;
+  onHazardClickRef.current = onHazardClick;
+  onCenterChangeRef.current = onCenterChange;
+  onDriveFinishRef.current = onDriveFinish;
+
+  const [initialized, setInitialized] = useState(false);
+  const [is3D, setIs3D] = useState(true);
+  const [darkMode, setDarkMode] = useState(false);
+
+  const attachCustomLayers = useCallback((map: maplibregl.Map) => {
+    // OpenFreeMap 3D extruded buildings source (non-fatal if offline)
+    if (!map.getSource("openmaptiles")) {
+      try {
+        map.addSource("openmaptiles", {
+          type: "vector",
+          url: "https://tiles.openfreemap.org/planet",
+        });
+        map.addLayer({
+          id: "3d-buildings",
+          source: "openmaptiles",
+          "source-layer": "building",
+          type: "fill-extrusion",
+          minzoom: 14,
+          paint: {
+            "fill-extrusion-color": darkMode ? "#1e293b" : "#cbd5e1",
+            "fill-extrusion-height": ["coalesce", ["get", "render_height"], 12],
+            "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
+            "fill-extrusion-opacity": 0.72,
+          },
+        });
+      } catch {
+        // fallback cleanly to 2D/hillshade if vector source unreachable
+      }
+    }
+
+    // Future risk heatmap layer
+    if (!map.getSource("future-heatmap")) {
+      map.addSource("future-heatmap", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "future-heatmap-layer",
+        type: "heatmap",
+        source: "future-heatmap",
+        layout: { visibility: showHeatmap ? "visible" : "none" },
+        paint: {
+          "heatmap-weight": ["coalesce", ["get", "risk"], 0.4],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 10, 1.2, 16, 2.5],
+          "heatmap-color": [
+            "interpolate",
+            ["linear"],
+            ["heatmap-density"],
+            0, "rgba(34,211,238,0)",
+            0.3, "rgba(56,189,248,0.45)",
+            0.6, "rgba(245,158,11,0.65)",
+            1, "rgba(239,68,68,0.85)",
+          ],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 10, 22, 16, 48],
+          "heatmap-opacity": 0.75,
+        },
+      });
+    }
+
+    // Pulsing trusted halo
+    if (!map.getSource("hazard-pulse")) {
+      map.addSource("hazard-pulse", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "hazard-pulse-layer",
+        type: "circle",
+        source: "hazard-pulse",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 16, 16, 36],
+          "circle-color": "#ef4444",
+          "circle-opacity": 0.25,
+          "circle-stroke-width": 2,
+          "circle-stroke-color": "#ef4444",
+        },
+      });
+    }
+
+    // Routes
+    if (!map.getSource("route-fastest")) {
+      map.addSource("route-fastest", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "route-fastest-layer",
+        type: "line",
+        source: "route-fastest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": "#94a3b8",
+          "line-width": 4,
+          "line-dasharray": [2, 2],
+          "line-opacity": 0.75,
+        },
+      });
+    }
+
+    if (!map.getSource("route-safest")) {
+      map.addSource("route-safest", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "route-safest-glow",
+        type: "line",
+        source: "route-safest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": "#06b6d4",
+          "line-width": 10,
+          "line-opacity": 0.25,
+        },
+      });
+      map.addLayer({
+        id: "route-safest-layer",
+        type: "line",
+        source: "route-safest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: {
+          "line-color": "#22d3ee",
+          "line-width": 5,
+          "line-opacity": 0.95,
+        },
+      });
+    }
+
+    // Hazard circles per status
+    for (const status of ["UNVERIFIED", "PROVISIONAL", "TRUSTED", "RESOLVED"]) {
+      const srcId = `hazards-${status.toLowerCase()}`;
+      const layerId = `hazard-layer-${status.toLowerCase()}`;
+      if (!map.getSource(srcId)) {
+        map.addSource(srcId, {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] },
+        });
+        map.addLayer({
+          id: layerId,
+          type: "circle",
+          source: srcId,
+          paint: {
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 6, 16, 13],
+            "circle-color": STATUS_COLOR[status] || "#94a3b8",
+            "circle-stroke-color": "#ffffff",
+            "circle-stroke-width": 2,
+            "circle-opacity": status === "UNVERIFIED" ? 0.6 : 0.95,
+          },
+        });
+      }
+    }
+
+    // Origin, Destination & Drive Puck markers
+    if (!map.getSource("route-endpoints")) {
+      map.addSource("route-endpoints", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "route-endpoints-layer",
+        type: "circle",
+        source: "route-endpoints",
+        paint: {
+          "circle-radius": 8,
+          "circle-color": ["match", ["get", "kind"], "origin", "#22c55e", "#f97316"],
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 2.5,
+        },
+      });
+    }
+
+    if (!map.getSource("drive-puck")) {
+      map.addSource("drive-puck", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+      map.addLayer({
+        id: "drive-puck-layer",
+        type: "circle",
+        source: "drive-puck",
+        paint: {
+          "circle-radius": 10,
+          "circle-color": "#38bdf8",
+          "circle-stroke-color": "#ffffff",
+          "circle-stroke-width": 3,
+        },
+      });
+    }
+  }, [darkMode, showHeatmap]);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = new maplibregl.Map({
+      container: containerRef.current,
+      style: {
+        version: 8,
+        sources: {
+          osm: {
+            type: "raster",
+            tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors",
+          },
+          dem: {
+            type: "raster-dem",
+            tileSize: 512,
+            url: "https://demotiles.maplibre.org/terrain-rgb/{z}/{x}/{y}.png",
+          },
+        },
+        layers: [
+          {
+            id: "osm-layer",
+            type: "raster",
+            source: "osm",
+            paint: {
+              "raster-brightness-max": darkMode ? 0.45 : 1.0,
+              "raster-saturation": darkMode ? -0.45 : 0.0,
+              "raster-contrast": darkMode ? 0.2 : 0.0,
+            },
+          },
+          { id: "terrain-hillshade", type: "hillshade", source: "dem" },
+        ],
+      },
+      center: [76.6320, 8.9142], // Kollam (TKMCE) default; user can switch to Delhi too
+      zoom: 14.5,
+      pitch: 55,
+      bearing: -15,
+      attributionControl: false,
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
+    map.addControl(new maplibregl.ScaleControl(), "bottom-right");
+
+    map.on("load", () => {
+      attachCustomLayers(map);
+
+      for (const status of ["unverified", "provisional", "trusted", "resolved"]) {
+        const layerId = `hazard-layer-${status}`;
+        map.on("mouseenter", layerId, () => {
+          if (!pickModeRef.current) map.getCanvas().style.cursor = "pointer";
+        });
+        map.on("mouseleave", layerId, () => {
+          map.getCanvas().style.cursor = pickModeRef.current ? "crosshair" : "";
+        });
+        map.on("click", layerId, (e) => {
+          if (pickModeRef.current) return;
+          if (!e.features?.length) return;
+          const props = e.features[0].properties as any;
+          const h: Hazard = {
+            ...props,
+            id: Number(props.id),
+            lat: Number(props.lat),
+            lon: Number(props.lon),
+            trust: Number(props.trust),
+            support: Number(props.support),
+          };
+          map.flyTo({ center: [h.lon, h.lat], zoom: 16.5, pitch: 60, duration: 1200 });
+          onHazardClickRef.current?.(h);
+        });
+      }
+
+      map.on("click", (e) => {
+        if (pickModeRef.current && onMapPickRef.current) {
+          onMapPickRef.current(e.lngLat.lat, e.lngLat.lng);
+        }
+      });
+
+      map.on("moveend", () => {
+        const c = map.getCenter();
+        onCenterChangeRef.current?.(c.lat, c.lng);
+      });
+
+      setInitialized(true);
+    });
+
+    mapRef.current = map;
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      setInitialized(false);
+    };
+  }, []);
+
+  // Update dark/monsoon basemap filter dynamically
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    if (map.getLayer("osm-layer")) {
+      map.setPaintProperty("osm-layer", "raster-brightness-max", darkMode ? 0.45 : 1.0);
+      map.setPaintProperty("osm-layer", "raster-saturation", darkMode ? -0.45 : 0.0);
+    }
+    if (map.getLayer("3d-buildings")) {
+      map.setPaintProperty("3d-buildings", "fill-extrusion-color", darkMode ? "#1e293b" : "#cbd5e1");
+    }
+  }, [darkMode, initialized]);
+
+  // Cursor hint when picking coordinates on map
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.getCanvas().style.cursor = pickMode ? "crosshair" : "";
+  }, [pickMode]);
+
+  // Sync hazards data
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    const byStatus: Record<string, any> = {
+      UNVERIFIED: { type: "FeatureCollection", features: [] },
+      PROVISIONAL: { type: "FeatureCollection", features: [] },
+      TRUSTED: { type: "FeatureCollection", features: [] },
+      RESOLVED: { type: "FeatureCollection", features: [] },
+      pulse: { type: "FeatureCollection", features: [] },
+    };
+    for (const h of hazards) {
+      const feat = {
+        type: "Feature",
+        properties: h,
+        geometry: { type: "Point", coordinates: [h.lon, h.lat] },
+      };
+      if (byStatus[h.status]) byStatus[h.status].features.push(feat);
+      if (h.status === "TRUSTED") byStatus.pulse.features.push(feat);
+    }
+    for (const key of Object.keys(byStatus)) {
+      const srcId = key === "pulse" ? "hazard-pulse" : `hazards-${key.toLowerCase()}`;
+      const src = map.getSource(srcId) as maplibregl.GeoJSONSource | undefined;
+      if (src) src.setData(byStatus[key]);
+    }
+  }, [hazards, initialized]);
+
+  // Sync routes & fit map bounds
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    const fastest = routes.find((r) => r.label === "Fastest");
+    const safest = routes.find((r) => r.label === "Safest");
+
+    const toGeoJson = (f?: RouteFeature): GeoJSON.FeatureCollection => ({
+      type: "FeatureCollection",
+      features:
+        f && f.coords.length >= 2
+          ? [{ type: "Feature", properties: { label: f.label }, geometry: { type: "LineString", coordinates: f.coords } }]
+          : [],
+    });
+
+    (map.getSource("route-fastest") as maplibregl.GeoJSONSource | undefined)?.setData(toGeoJson(fastest));
+    (map.getSource("route-safest") as maplibregl.GeoJSONSource | undefined)?.setData(toGeoJson(safest));
+
+    const allCoords = [...(fastest?.coords || []), ...(safest?.coords || [])];
+    if (allCoords.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds(allCoords[0], allCoords[0]);
+      for (const c of allCoords) bounds.extend(c);
+      map.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 410, right: 380 }, pitch: is3D ? 55 : 0, duration: 900 });
+    }
+  }, [routes, initialized, is3D]);
+
+  // Origin & Destination markers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    const features: GeoJSON.Feature[] = [];
+    if (originPoint) {
+      features.push({
+        type: "Feature",
+        properties: { kind: "origin" },
+        geometry: { type: "Point", coordinates: originPoint },
+      });
+    }
+    if (destPoint) {
+      features.push({
+        type: "Feature",
+        properties: { kind: "dest" },
+        geometry: { type: "Point", coordinates: destPoint },
+      });
+    }
+    (map.getSource("route-endpoints") as maplibregl.GeoJSONSource | undefined)?.setData({
+      type: "FeatureCollection",
+      features,
+    });
+  }, [originPoint, destPoint, initialized]);
+
+  // Future Risk Heatmap
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    const src = map.getSource("future-heatmap") as maplibregl.GeoJSONSource | undefined;
+    if (src && heatmapData) src.setData(heatmapData);
+    if (map.getLayer("future-heatmap-layer")) {
+      map.setLayoutProperty("future-heatmap-layer", "visibility", showHeatmap ? "visible" : "none");
+    }
+  }, [heatmapData, showHeatmap, initialized]);
+
+  // Fly to target (city switch or hazard click)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized || !flyToTarget) return;
+    map.flyTo({
+      center: [flyToTarget.lon, flyToTarget.lat],
+      zoom: flyToTarget.zoom ?? 15,
+      pitch: is3D ? 55 : 0,
+      duration: 1200,
+    });
+  }, [flyToTarget, initialized, is3D]);
+
+  // Simulated 3D Drive mode along safest route
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !initialized) return;
+    const puckSrc = map.getSource("drive-puck") as maplibregl.GeoJSONSource | undefined;
+    const safest = routesRef.current.find((r) => r.label === "Safest") || routesRef.current[0];
+
+    if (!driving || !safest || safest.coords.length < 2) {
+      puckSrc?.setData({ type: "FeatureCollection", features: [] });
+      return;
+    }
+
+    let step = 0;
+    const coords = safest.coords;
+    const timer = setInterval(() => {
+      if (step >= coords.length) {
+        clearInterval(timer);
+        onDriveFinishRef.current?.();
+        return;
+      }
+      const cur = coords[step];
+      const next = coords[Math.min(step + 1, coords.length - 1)];
+      const brg = step < coords.length - 1 ? bearingBetween(cur, next) : map.getBearing();
+      puckSrc?.setData({
+        type: "FeatureCollection",
+        features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: cur } }],
+      });
+      map.easeTo({ center: cur, zoom: 16.5, pitch: 65, bearing: brg, duration: 750 });
+      step += 1;
+    }, 850);
+
+    return () => clearInterval(timer);
+  }, [driving, initialized]);
+
+  const toggle3D = () => {
+    const map = mapRef.current;
+    const next = !is3D;
+    setIs3D(next);
+    map?.easeTo({ pitch: next ? 55 : 0, bearing: next ? -15 : 0, duration: 600 });
+  };
+
+  return (
+    <div className="absolute inset-0 z-0">
+      <div ref={containerRef} id="srp-map" className="w-full h-full" />
+
+      {/* Map view controls */}
+      <div className="absolute bottom-24 right-3 z-20 flex flex-col gap-2">
+        <button
+          onClick={toggle3D}
+          className={`px-2.5 py-2 rounded-lg border text-xs font-semibold shadow-lg backdrop-blur flex items-center gap-1.5 transition ${
+            is3D
+              ? "bg-cyan-600/90 border-cyan-400 text-white"
+              : "bg-slate-900/90 border-slate-700 text-slate-200 hover:bg-slate-800"
+          }`}
+          title="Toggle 3D Perspective & Buildings"
+        >
+          <Box className="w-4 h-4" /> {is3D ? "3D" : "2D"}
+        </button>
+        <button
+          onClick={() => setDarkMode((d) => !d)}
+          className={`px-2.5 py-2 rounded-lg border text-xs font-semibold shadow-lg backdrop-blur flex items-center gap-1.5 transition ${
+            darkMode
+              ? "bg-indigo-600/90 border-indigo-400 text-white"
+              : "bg-slate-900/90 border-slate-700 text-slate-200 hover:bg-slate-800"
+          }`}
+          title="Toggle Monsoon Dark / Street Map"
+        >
+          <Layers className="w-4 h-4" /> {darkMode ? "Dark" : "Street"}
+        </button>
+      </div>
+
+      {/* Pick mode banner */}
+      {pickMode && (
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-cyan-600 text-white text-xs font-semibold shadow-xl border border-cyan-300 animate-pulse">
+          Click anywhere on the 3D map to set {pickMode} location
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,112 @@
+"""SQLAlchemy + GeoAlchemy2 models matching BUILD_PROMPT.md Section 6 (Database Schema).
+
+Tables:
+- users
+- road_edges
+- reports
+- hazard_clusters
+- hazard_audit_logs
+"""
+
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+)
+from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.dialects.postgresql import JSONB
+from geoalchemy2 import Geometry
+
+Base = declarative_base()
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    pseudonym = Column(String(64), unique=True, nullable=False, index=True)
+    reputation = Column(Float, default=1.0, nullable=False)
+    report_count = Column(Integer, default=0, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    reports = relationship("Report", back_populates="user", cascade="all, delete-orphan")
+
+
+class RoadEdge(Base):
+    __tablename__ = "road_edges"
+
+    id = Column(Integer, primary_key=True, index=True)
+    osm_way_id = Column(String(64), unique=True, nullable=False, index=True)
+    name = Column(String(255), nullable=True)
+    geom = Column(Geometry("LINESTRING", srid=4326), nullable=False)
+    length_m = Column(Float, nullable=False)
+    base_cost = Column(Float, default=1.0, nullable=False)
+    elevation_m = Column(Float, default=0.0, nullable=False)
+    hazard_factor = Column(Float, default=0.0, nullable=False)
+
+    reports = relationship("Report", back_populates="edge", cascade="all, delete-orphan")
+    clusters = relationship("HazardCluster", back_populates="edge", cascade="all, delete-orphan")
+
+
+class Report(Base):
+    __tablename__ = "reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    edge_id = Column(Integer, ForeignKey("road_edges.id", ondelete="SET NULL"), nullable=True, index=True)
+    geom = Column(Geometry("POINT", srid=4326), nullable=False)
+    image_url = Column(Text, nullable=True)
+    image_phash = Column(String(64), nullable=True, index=True)
+    obstacle_type = Column(String(64), nullable=False)  # waterlogging / road_obstacle
+    reported_severity = Column(String(32), nullable=False)  # wet/ankle/knee/impassable or obstacle class
+    taken_at = Column(DateTime(timezone=True), nullable=False)
+    cnn_prob = Column(Float, default=0.0, nullable=False)
+    predicted_depth = Column(Float, default=0.0, nullable=False)
+    meta_flags = Column(JSONB, default=dict, nullable=False)
+    geo_time_score = Column(Float, default=0.0, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user = relationship("User", back_populates="reports")
+    edge = relationship("RoadEdge", back_populates="reports")
+
+
+class HazardCluster(Base):
+    __tablename__ = "hazard_clusters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    edge_id = Column(Integer, ForeignKey("road_edges.id", ondelete="SET NULL"), nullable=True, index=True)
+    geom = Column(Geometry("POINT", srid=4326), nullable=False)
+    obstacle_type = Column(String(64), nullable=False)
+    support = Column(Integer, default=1, nullable=False)  # number of merged distinct reports
+    trust = Column(Float, default=0.0, nullable=False)
+    severity = Column(String(32), nullable=False)
+    status = Column(String(32), default="SUBMITTED", nullable=False, index=True)
+    # SUBMITTED | UNVERIFIED | PROVISIONAL | TRUSTED | RESOLVED
+    confirmations = Column(Integer, default=0, nullable=False)
+    clear_votes = Column(Integer, default=0, nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+
+    edge = relationship("RoadEdge", back_populates="clusters")
+    audit_logs = relationship("HazardAuditLog", back_populates="cluster", cascade="all, delete-orphan")
+
+
+class HazardAuditLog(Base):
+    __tablename__ = "hazard_audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cluster_id = Column(Integer, ForeignKey("hazard_clusters.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage = Column(String(64), nullable=False)  # capture/ingest/verify/cluster/score/route
+    details = Column(JSONB, default=dict, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    cluster = relationship("HazardCluster", back_populates="audit_logs")

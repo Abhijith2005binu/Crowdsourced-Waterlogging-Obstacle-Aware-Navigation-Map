@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[entrypoint] Waiting for PostGIS..."
+for i in {1..60}; do
+  if pg_isready -h "${POSTGRES_HOST:-postgis}" -p "${POSTGRES_PORT:-5432}" -U "${POSTGRES_USER:-srp}" >/dev/null 2>&1; then
+    echo "[entrypoint] PostGIS ready."
+    break
+  fi
+  sleep 2
+done
+
+echo "[entrypoint] Running Alembic migrations..."
+alembic upgrade head
+
+if [ "${SEED_OSM:-false}" = "true" ]; then
+  echo "[entrypoint] Seeding OSM road network..."
+  python seed_osm.py --synthetic --dist-m "${SEED_DIST_M:-800}" || true
+fi
+
+echo "[entrypoint] Starting FastAPI..."
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers "${WORKERS:-1}"

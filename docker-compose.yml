@@ -1,0 +1,84 @@
+version: "3.8"
+
+services:
+  # ------------------------------------------------------------------
+  # Database: PostgreSQL + PostGIS + pgRouting
+  # ------------------------------------------------------------------
+  postgis:
+    image: postgis/postgis:15-3.3
+    container_name: srp_postgis
+    environment:
+      POSTGRES_USER: srp
+      POSTGRES_PASSWORD: srp_password
+      POSTGRES_DB: srp
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U srp -d srp"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ------------------------------------------------------------------
+  # Cache / Rate limiting
+  # ------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    container_name: srp_redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ------------------------------------------------------------------
+  # Backend: FastAPI
+  # ------------------------------------------------------------------
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: srp_backend
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://srp:srp_password@postgis:5432/srp
+      REDIS_URL: redis://redis:6379/0
+      SEED_OSM: "true"
+      SEED_DIST_M: "800"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      postgis:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------
+  # Frontend: React + Vite (built, served by nginx)
+  # ------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: srp_frontend
+    depends_on:
+      backend:
+        condition: service_started
+    ports:
+      - "80:80"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:

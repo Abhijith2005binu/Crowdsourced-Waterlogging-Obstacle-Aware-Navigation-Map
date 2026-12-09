@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.env
+.venv/
+node_modules/
+dist/
+build/
+uploads/
+*.log
+.DS_Store
+.vite/
+.coverage
+.tox/

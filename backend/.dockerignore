@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+.env
+uploads/
+*.log
+pytest_cache/
+.tox/
+.coverage

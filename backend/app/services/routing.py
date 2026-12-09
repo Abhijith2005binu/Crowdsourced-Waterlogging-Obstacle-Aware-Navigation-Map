@@ -1,0 +1,437 @@
+"""Dynamic Flood- & Obstacle-Aware Shortest-Path Routing (Stage 6).
+
+Implements Dijkstra over a vertex-connected OSM road graph built from road_edges.
+Edge cost formula (BUILD_PROMPT.md Section 4):
+
+    edge_cost = length_m * (1 + A * severity * trust * freshness)
+
+Returns two routes:
+  1. Fastest (baseline) - ignores hazards
+  2. Safest (obstacle-aware) - minimum hazard-weighted cost (with optional proactive future-risk factor)
+"""
+
+import heapq
+import json
+import math
+from datetime import datetime, timezone
+from typing import Dict, List, Tuple
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func
+from geoalchemy2.functions import ST_Distance
+
+from app.models.schemas import RoadEdge, HazardCluster
+
+
+def _severity_weight(severity: str) -> float:
+    mapping = {
+        "wet": 0.3,
+        "ankle": 0.5,
+        "ankle-deep": 0.5,
+        "knee": 0.8,
+        "knee-deep": 0.8,
+        "impassable": 1.0,
+        "fallen_tree": 0.6,
+        "landslide": 0.8,
+        "roadblock": 0.9,
+        "severe_pothole": 0.4,
+    }
+    return mapping.get(severity.lower().strip(), 0.3) if severity else 0.3
+
+
+def _freshness(updated_at) -> float:
+    """Exponential freshness in (0, 1]; newer = 1.0."""
+    if updated_at is None:
+        return 1.0
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    age_h = max(0.0, (datetime.now(timezone.utc) - updated_at).total_seconds() / 3600.0)
+    return max(0.1, math.exp(-0.2 * age_h))
+
+
+def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    R = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+def _edge_cost(edge, clusters, A: float, proactive: bool = False) -> float:
+    base = edge.length_m * edge.base_cost
+    penalty_sum = 0.0
+    for c in clusters:
+        if getattr(c, "edge_id", None) == edge.id and c.status in ("PROVISIONAL", "TRUSTED"):
+            sev = _severity_weight(c.severity)
+            fresh = _freshness(c.updated_at)
+            penalty_sum += A * sev * c.trust * fresh
+    if proactive:
+        elev = getattr(edge, "elevation_m", 50.0) or 50.0
+        # Low-lying road segments receive a mild proactive risk multiplier
+        if elev < 45.0:
+            penalty_sum += 0.6 * min(1.0, (45.0 - elev) / 15.0)
+        hf = getattr(edge, "hazard_factor", 0.0) or 0.0
+        if hf > 0:
+            penalty_sum += A * 0.4 * hf
+    return base * (1.0 + penalty_sum)
+
+
+def _node_key(lon: float, lat: float) -> Tuple[float, float]:
+    return (round(lon, 5), round(lat, 5))
+
+
+def _build_vertex_graph(
+    edges: list[RoadEdge],
+    geoms_by_id: Dict[int, List[Tuple[float, float]]],
+):
+    """Build undirected node-adjacency graph where nodes are snapped intersection endpoints."""
+    adj: Dict[Tuple[float, float], List[Tuple[Tuple[float, float], int]]] = {}
+    edge_by_id = {e.id: e for e in edges}
+
+    for e in edges:
+        coords = geoms_by_id.get(e.id)
+        if not coords or len(coords) < 2:
+            continue
+        u = _node_key(coords[0][0], coords[0][1])
+        v = _node_key(coords[-1][0], coords[-1][1])
+        adj.setdefault(u, []).append((v, e.id))
+        adj.setdefault(v, []).append((u, e.id))
+
+    return adj, edge_by_id
+
+
+def _nearest_node(
+    nodes: List[Tuple[float, float]], target_lon: float, target_lat: float
+) -> Tuple[Tuple[float, float] | None, float]:
+    best_node = None
+    best_dist = float("inf")
+    for n in nodes:
+        d = _haversine_m(n[0], n[1], target_lon, target_lat)
+        if d < best_dist:
+            best_dist = d
+            best_node = n
+    return best_node, best_dist
+
+
+def _dijkstra_nodes(
+    adj: Dict[Tuple[float, float], List[Tuple[Tuple[float, float], int]]],
+    edge_by_id: Dict[int, RoadEdge],
+    start_node: Tuple[float, float],
+    goal_node: Tuple[float, float],
+    cost_fn,
+) -> Tuple[List[int], List[Tuple[float, float]], float]:
+    if start_node == goal_node:
+        return [], [start_node], 0.0
+    dist = {start_node: 0.0}
+    prev: Dict[Tuple[float, float], Tuple[Tuple[float, float], int]] = {}
+    pq: List[Tuple[float, Tuple[float, float]]] = [(0.0, start_node)]
+    visited = set()
+
+    while pq:
+        d, u = heapq.heappop(pq)
+        if u in visited:
+            continue
+        visited.add(u)
+        if u == goal_node:
+            break
+        for v, eid in adj.get(u, []):
+            edge = edge_by_id.get(eid)
+            if edge is None:
+                continue
+            nd = d + cost_fn(edge)
+            if nd < dist.get(v, float("inf")):
+                dist[v] = nd
+                prev[v] = (u, eid)
+                heapq.heappush(pq, (nd, v))
+
+    if goal_node not in dist:
+        return [], [], float("inf")
+
+    edge_ids: List[int] = []
+    node_seq: List[Tuple[float, float]] = [goal_node]
+    cur = goal_node
+    while cur != start_node:
+        p_node, eid = prev[cur]
+        edge_ids.append(eid)
+        node_seq.append(p_node)
+        cur = p_node
+    edge_ids.reverse()
+    node_seq.reverse()
+    return edge_ids, node_seq, dist[goal_node]
+
+
+def _assemble_polyline(
+    edge_ids: List[int],
+    node_seq: List[Tuple[float, float]],
+    geoms_by_id: Dict[int, List[Tuple[float, float]]],
+) -> List[List[float]]:
+    if not edge_ids:
+        return [[n[0], n[1]] for n in node_seq]
+    coords: List[List[float]] = []
+    for idx, eid in enumerate(edge_ids):
+        seg = list(geoms_by_id.get(eid, []))
+        if not seg:
+            continue
+        u = node_seq[idx]
+        # Orient segment to start near u
+        if _haversine_m(seg[0][0], seg[0][1], u[0], u[1]) > _haversine_m(seg[-1][0], seg[-1][1], u[0], u[1]):
+            seg.reverse()
+        for pt in seg:
+            p = [round(pt[0], 6), round(pt[1], 6)]
+            if not coords or coords[-1] != p:
+                coords.append(p)
+    return coords
+
+
+def _synthetic_corridor_fallback(
+    origin_lon: float,
+    origin_lat: float,
+    dest_lon: float,
+    dest_lat: float,
+    clusters: list[HazardCluster],
+    A: float,
+):
+    """When origin/dest are outside seeded road_edges, build a clean direct + hazard-avoiding route."""
+    dist_m = round(_haversine_m(origin_lon, origin_lat, dest_lon, dest_lat), 2)
+    mid_lon = (origin_lon + dest_lon) / 2.0
+    mid_lat = (origin_lat + dest_lat) / 2.0
+
+    # Check if any active cluster lies near the direct corridor
+    blocking = []
+    for c in clusters:
+        clat = getattr(c, "_lat", None)
+        clon = getattr(c, "_lon", None)
+        if clat is None or clon is None:
+            continue
+        if _haversine_m(clon, clat, mid_lon, mid_lat) <= max(600.0, dist_m * 0.45):
+            blocking.append(c)
+
+    direct_path = [[origin_lon, origin_lat], [mid_lon, mid_lat], [dest_lon, dest_lat]]
+    fastest = {
+        "path": direct_path,
+        "distance_m": dist_m,
+        "cost_m": dist_m,
+        "eta_min": round(dist_m / 450.0, 1),
+        "edge_count": 2,
+        "hazard_free": len(blocking) == 0,
+        "steps": [
+            f"Head toward destination ({round(dist_m / 1000, 2)} km)",
+            "Arrive at destination",
+        ],
+    }
+
+    if not blocking:
+        return fastest, {
+            **fastest,
+            "detour_overhead_pct": 0.0,
+            "avoided_hazards": [],
+            "warning": "Outside local seeded OSM grid; showing corridor route.",
+        }
+
+    # Offset midpoint perpendicular to the corridor to route around hazards
+    dx = dest_lon - origin_lon
+    dy = dest_lat - origin_lat
+    norm = math.hypot(dx, dy) or 1e-6
+    offset = min(0.015, max(0.0025, norm * 0.25))
+    detour_mid = [round(mid_lon - (dy / norm) * offset, 6), round(mid_lat + (dx / norm) * offset, 6)]
+    detour_path = [[origin_lon, origin_lat], detour_mid, [dest_lon, dest_lat]]
+    detour_dist = round(
+        _haversine_m(origin_lon, origin_lat, detour_mid[0], detour_mid[1])
+        + _haversine_m(detour_mid[0], detour_mid[1], dest_lon, dest_lat),
+        2,
+    )
+    overhead = round(max(0.0, (detour_dist - dist_m) / max(1.0, dist_m) * 100.0), 1)
+    safest = {
+        "path": detour_path,
+        "distance_m": detour_dist,
+        "cost_m": detour_dist,
+        "eta_min": round(detour_dist / 450.0, 1),
+        "edge_count": 2,
+        "detour_overhead_pct": overhead,
+        "avoided_hazards": [
+            {
+                "cluster_id": c.id,
+                "edge_id": c.edge_id,
+                "severity": c.severity,
+                "status": c.status,
+                "trust": round(c.trust, 3),
+            }
+            for c in blocking
+        ],
+        "steps": [
+            "Start on clear approach road",
+            f"Detour around {len(blocking)} reported hazard(s) (+{overhead}% distance)",
+            "Rejoin main corridor toward destination",
+        ],
+    }
+    return fastest, safest
+
+
+async def compute_routes(
+    session: AsyncSession,
+    origin_lon: float,
+    origin_lat: float,
+    dest_lon: float,
+    dest_lat: float,
+    A: float = 5.0,
+    proactive: bool = False,
+):
+    """Return (fastest_route, safest_route) dicts."""
+    result = await session.execute(
+        select(
+            RoadEdge,
+            func.ST_AsGeoJSON(RoadEdge.geom).label("geojson"),
+        )
+    )
+    rows = result.all()
+    edges = [row[0] for row in rows]
+    geoms_by_id: Dict[int, List[Tuple[float, float]]] = {}
+    for row in rows:
+        e = row[0]
+        gj = json.loads(row[1])
+        geoms_by_id[e.id] = [(float(p[0]), float(p[1])) for p in gj.get("coordinates", [])]
+
+    cres = await session.execute(
+        select(
+            HazardCluster,
+            func.ST_Y(HazardCluster.geom).label("clat"),
+            func.ST_X(HazardCluster.geom).label("clon"),
+        ).where(HazardCluster.status.in_(["PROVISIONAL", "TRUSTED"]))
+    )
+    clusters: list[HazardCluster] = []
+    for row in cres.all():
+        c = row.HazardCluster
+        c._lat = float(row.clat)
+        c._lon = float(row.clon)
+        clusters.append(c)
+
+    if not edges:
+        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+
+    adj, edge_by_id = _build_vertex_graph(edges, geoms_by_id)
+    nodes = list(adj.keys())
+    start_node, start_snap_m = _nearest_node(nodes, origin_lon, origin_lat)
+    goal_node, goal_snap_m = _nearest_node(nodes, dest_lon, dest_lat)
+
+    # If origin or destination is > 2.5 km away from seeded OSM road graph, use corridor fallback
+    if start_node is None or goal_node is None or start_snap_m > 2500 or goal_snap_m > 2500:
+        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+
+    fastest_eids, fastest_nodes, fastest_cost = _dijkstra_nodes(
+        adj, edge_by_id, start_node, goal_node,
+        lambda e: e.length_m * e.base_cost,
+    )
+    safest_eids, safest_nodes, safest_weighted_cost = _dijkstra_nodes(
+        adj, edge_by_id, start_node, goal_node,
+        lambda e: _edge_cost(e, clusters, A, proactive=proactive),
+    )
+
+    if not fastest_nodes and not safest_nodes:
+        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+
+    def _physical_dist(eids: List[int]) -> float:
+        return round(sum(edge_by_id[eid].length_m for eid in eids if eid in edge_by_id), 1)
+
+    def _turn_steps(eids: List[int]) -> List[str]:
+        if not eids:
+            return ["You are already at your destination"]
+        steps = []
+        last_name = None
+        acc_m = 0.0
+        for eid in eids:
+            e = edge_by_id.get(eid)
+            if not e:
+                continue
+            name = e.name or f"Road #{eid}"
+            if name == last_name:
+                acc_m += e.length_m
+            else:
+                if last_name is not None:
+                    steps.append(f"Continue on {last_name} ({round(acc_m)} m)")
+                last_name = name
+                acc_m = e.length_m
+        if last_name is not None:
+            steps.append(f"Follow {last_name} ({round(acc_m)} m) to destination")
+        return steps[:12]
+
+    fastest_dist_m = _physical_dist(fastest_eids)
+    safest_dist_m = _physical_dist(safest_eids)
+
+    # Identify active hazards on the fastest path that the safest path successfully avoided
+    safest_set = set(safest_eids)
+    avoided = []
+    hazards_on_fastest = []
+    for eid in fastest_eids:
+        for c in clusters:
+            if c.edge_id == eid and c.status in ("PROVISIONAL", "TRUSTED"):
+                item = {
+                    "edge_id": eid,
+                    "cluster_id": c.id,
+                    "obstacle_type": c.obstacle_type,
+                    "severity": c.severity,
+                    "status": c.status,
+                    "trust": round(c.trust, 3),
+                }
+                hazards_on_fastest.append(item)
+                if eid not in safest_set:
+                    avoided.append(item)
+
+    hazards_on_safest = []
+    for eid in safest_eids:
+        for c in clusters:
+            if c.edge_id == eid and c.status in ("PROVISIONAL", "TRUSTED"):
+                hazards_on_safest.append(
+                    {
+                        "edge_id": eid,
+                        "cluster_id": c.id,
+                        "obstacle_type": c.obstacle_type,
+                        "severity": c.severity,
+                        "status": c.status,
+                    }
+                )
+
+    detour_pct = 0.0
+    if fastest_dist_m > 0 and safest_dist_m > 0:
+        detour_pct = max(0.0, (safest_dist_m - fastest_dist_m) / fastest_dist_m * 100.0)
+
+    fastest_coords = _assemble_polyline(fastest_eids, fastest_nodes, geoms_by_id)
+    safest_coords = _assemble_polyline(safest_eids, safest_nodes, geoms_by_id)
+
+    fastest = {
+        "path": fastest_coords,
+        "distance_m": fastest_dist_m,
+        "cost_m": fastest_dist_m,
+        "eta_min": round(max(1.0, fastest_dist_m / 450.0), 1),
+        "edge_count": len(fastest_eids),
+        "hazard_free": len(hazards_on_fastest) == 0,
+        "hazards_on_route": hazards_on_fastest,
+        "steps": _turn_steps(fastest_eids),
+    }
+    safest = {
+        "path": safest_coords,
+        "distance_m": safest_dist_m,
+        "cost_m": safest_dist_m,
+        "weighted_cost_m": round(safest_weighted_cost, 1) if safest_weighted_cost != float("inf") else None,
+        "eta_min": round(max(1.0, safest_dist_m / 450.0), 1),
+        "edge_count": len(safest_eids),
+        "detour_overhead_pct": round(detour_pct, 1),
+        "avoided_hazards": avoided,
+        "proactive": proactive,
+        "steps": _turn_steps(safest_eids),
+    }
+
+    if hazards_on_safest:
+        safest["warning"] = (
+            f"No completely clear detour exists; safest path still passes {len(hazards_on_safest)} lower-risk hazard(s)."
+        )
+
+    if not safest_eids and fastest_eids:
+        safest = {
+            **fastest,
+            "detour_overhead_pct": 0.0,
+            "avoided_hazards": [],
+            "warning": "No unobstructed detour exists; returning least-hazardous route.",
+        }
+
+    return fastest, safest
