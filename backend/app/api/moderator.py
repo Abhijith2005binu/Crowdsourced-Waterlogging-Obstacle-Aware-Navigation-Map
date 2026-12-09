@@ -7,7 +7,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, select
 
-from app.api.deps import SessionDep
+from app.api.deps import SessionDep, ModeratorDep
 from app.models.schemas import HazardAuditLog, HazardCluster
 
 router = APIRouter()

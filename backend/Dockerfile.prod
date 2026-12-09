@@ -1,0 +1,43 @@
+# Production Dockerfile for SRP Backend
+FROM python:3.11-slim
+
+WORKDIR /app
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PORT=8000 \
+    WORKERS=4
+
+# System dependencies for GeoAlchemy2, OpenCV, ONNX runtime
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential libpq-dev libgdal-dev libspatialindex-dev \
+        curl postgresql-client ca-certificates tzdata \
+        && rm -rf /var/lib/apt/lists/*
+
+# Python dependencies
+COPY requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
+
+# Application code
+COPY app ./app
+COPY alembic.ini alembic.ini
+COPY alembic ./alembic
+COPY seed_osm.py seed_osm.py
+COPY entrypoint.sh entrypoint.sh
+RUN chmod +x entrypoint.sh
+
+# Non-root user for security
+RUN groupadd -g 1000 srpuser && \
+    useradd -u 1000 -g srpuser -s /bin/sh -m srpuser && \
+    mkdir -p /app/uploads && chown -R srpuser:srpuser /app/uploads /app
+
+USER srpuser
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')" || exit 1
+
+ENTRYPOINT ["/app/entrypoint.sh"]

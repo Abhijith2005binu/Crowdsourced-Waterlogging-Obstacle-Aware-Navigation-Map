@@ -1,14 +1,64 @@
 # SRP — 3-D Crowdsourced Waterlogging & Obstacle-Aware Navigation Map
 
-Production-ready scaffold built from [`BUILD_PROMPT.md`](BUILD_PROMPT.md): a six-stage closed-loop system
-(capture → ingest → verify → cluster → score → route/alert) that turns citizen reports and photos into
-verified, road-level live status and safe navigation routes.
+Production-ready scaffold for crowdsourced waterlogging and obstacle reporting with safe navigation routes. Built for monsoon resilience and urban flood management.
 
-## Architecture
+## 🚀 Quick Start (Docker)
+
+### Development
+
+```bash
+# Clone the repository
+git clone https://github.com/Abhijith2005binu/Crowdsourced-Waterlogging-Obstacle-Aware-Navigation-Map.git
+cd Crowdsourced-Waterlogging-Obstacle-Aware-Navigation-Map
+
+# Copy environment defaults
+cp .env.example .env
+
+# Build and start all services
+docker compose up --build
+```
+
+**Services:**
+| Service | URL |
+|---------|-----|
+| Frontend | http://localhost |
+| Backend API | http://localhost:8000 |
+| API Docs (Swagger) | http://localhost:8000/docs |
+| PostGIS | localhost:5432 |
+| Redis | localhost:6379 |
+
+### Production
+
+```bash
+# Copy production environment example
+cp .env.production.example .env.production
+# Edit .env.production with your production values
+
+# Deploy with production compose
+docker compose -f docker-compose.prod.yml up -d --build
+```
+
+See [PRODUCTION.md](./PRODUCTION.md) for detailed deployment instructions.
+
+## 📋 Features
+
+| Stage | Feature | Status |
+|-------|---------|--------|
+| 1 | Capture (PWA + camera/upload) | ✅ |
+| 2 | Ingest (FastAPI + privacy blur + EXIF strip) | ✅ |
+| 3 | Verify (ONNX vision + pHash + blur check) | ✅ |
+| 4 | Cluster (PostGIS DBSCAN + temporal window) | ✅ |
+| 5 | Score (Trust engine + time decay + lifecycle) | ✅ |
+| 6 | Route (Dijkstra fastest vs safest) | ✅ |
+| Alert | WebSocket live hazard alerts | ✅ |
+| Auth | Pseudonymous JWT + OAuth ready | ✅ |
+| Privacy | DPDP Act 2023 compliant | ✅ |
+
+## 🏗️ Architecture
 
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────────┐
-│   Capture   │────▶│   Ingest     │────▶│    Verify       │
+│  Capture    │────▶│   Ingest     │────▶│    Verify       │
 │  (PWA)      │     │  (FastAPI)   │     │  (CV + ONNX)    │
 └─────────────┘     └──────────────┘     └─────────────────┘
        ▲                                       │
@@ -19,194 +69,104 @@ verified, road-level live status and safe navigation routes.
 └───────────────────┴──────────────┘     └─────────────────┘
 ```
 
-## Tech Stack
+## 🛠️ Tech Stack
 
-| Layer | Tech |
-|-------|------|
+| Layer | Technology |
+|-------|-----------|
 | Frontend | React + TypeScript + Vite + Tailwind + PWA |
-| 3D Maps | MapLibre GL JS (3D buildings, DEM terrain, hazard layers) |
-| Backend | FastAPI + WebSockets |
+| 3D Maps | MapLibre GL JS (3D buildings, DEM terrain) |
+| Backend | FastAPI + WebSockets + SQLAlchemy + GeoAlchemy2 |
 | Database | PostgreSQL + PostGIS + pgRouting |
-| Cache / Rate limit | Redis |
-| ML (Vision) | PyTorch (MobileNetV2 / EfficientNet-B0) → ONNX |
-| ML (Forecast) | XGBoost / LogisticRegression (scikit-learn) |
-| Image | OpenCV, Pillow, ImageHash (pHash, blur, face/plate blur) |
+| Cache | Redis (rate limiting, sessions) |
+| ML Vision | PyTorch → ONNX (MobileNetV2 / EfficientNet-B0) |
+| Image Processing | OpenCV, Pillow, ImageHash (pHash, blur detection) |
+| Authentication | python-jose, passlib (bcrypt) |
+| Container | Docker + Docker Compose |
+| Monitoring | Prometheus + Grafana |
 
-## Quick Start (Docker)
+## 📊 API Endpoints
 
-```bash
-# 1. Clone / enter the project
-cd C:\Users\abhij\OneDrive\CODE_PLAYGROUND\SRP
+| Method | Endpoint | Description | Auth |
+|--------|----------|-------------|------|
+| GET | `/health` | Health check | No |
+| GET | `/health/live` | Liveness probe | No |
+| GET | `/health/ready` | Readiness probe (DB + Redis) | No |
+| GET | `/metrics` | Prometheus metrics | Internal |
+| POST | `/auth/register` | User registration | No |
+| POST | `/auth/login` | User login | No |
+| POST | `/auth/google` | Google OAuth login | No |
+| POST | `/auth/refresh` | Refresh access token | Yes |
+| POST | `/auth/logout` | Revoke refresh token | Yes |
+| GET | `/auth/me` | Get current user profile | Yes |
+| POST | `/api/v1/reports` | Submit crowdsourced report | Yes* |
+| GET | `/api/v1/hazards/nearby` | Nearby hazards (PostGIS) | No |
+| POST | `/api/v1/route` | Fastest vs safest routing | No |
+| GET | `/api/v1/predictions/future` | Future risk forecast | No |
+| GET | `/api/v1/moderator/queue` | Moderator review queue | Moderator |
+| WS | `/api/v1/alerts` | Live hazard alerts | No |
 
-# 2. Copy environment defaults
-cp .env.example .env   # (optional; defaults are set in docker-compose)
+*Anonymous reports allowed if `ALLOW_ANONYMOUS_REPORTS=true`
 
-# 3. Bring up the full stack
-docker compose up --build
+## 🔒 Security
 
-# Services:
-#   Frontend  : http://localhost:5173
-#   Backend API: http://localhost:8000
-#   API docs  : http://localhost:8000/docs
-#   PostGIS   : localhost:5432
-#   Redis     : localhost:6379
-```
+- Pseudonymous authentication with JWT (access + refresh tokens)
+- Role-based access control (user, moderator)
+- Rate limiting per IP and per endpoint
+- CORS restricted to configured origins
+- Security headers (CSP, HSTS, X-Content-Type-Options, etc.)
+- Rate limiting via slowapi + Redis
+- Input validation and file upload restrictions
 
-One-command startup: `docker compose up --build`
+See [SECURITY.md](./SECURITY.md) for details.
 
-## Project Structure
+## 🔐 Data Privacy (DPDP Act, 2023)
 
-```
-├── docker-compose.yml          # PostGIS + pgRouting, Redis, FastAPI, React
-├── BUILD_PROMPT.md             # Full system specification
-├── README.md                   # this file
-├── backend/
-│   ├── Dockerfile
-│   ├── requirements.txt
-│   ├── app/
-│   │   ├── main.py             # FastAPI app + WebSocket alert manager
-│   │   ├── api/                # route modules
-│   │   ├── services/
-│   │   │   ├── privacy.py      # face/plate blurring, EXIF extract & strip
-│   │   │   ├── clustering.py   # ST_ClusterDBSCAN-style merging (50 m / 30 min)
-│   │   │   ├── trust_engine.py # T = 0.35I + 0.25G + 0.20D + 0.20P + decay
-│   │   │   ├── routing.py      # Dijkstra weighted graph (fastest vs safest)
-│   │   │   └── vision.py       # ONNX inference + pHash + blur check
-│   │   └── models/             # SQLAlchemy + GeoAlchemy2 schemas
-│   └── tests/                  # Pytest unit & integration tests
-├── ml/
-│   ├── vision/
-│   │   ├── dataset.py          # augmentations (rain, glare, blur, crop) & loaders
-│   │   ├── train.py            # MobileNetV2 / EfficientNet-B0 training
-│   │   ├── calibrate.py        # temperature scaling
-│   │   ├── evaluate.py         # metrics + confusion matrix
-│   │   ├── export_onnx.py      # PyTorch → ONNX
-│   │   └── retrain_pipeline.py # incremental retraining from trusted reports
-│   └── forecast/
-│       ├── forecast_train.py   # future risk model training
-│       └── forecast_predict.py # future-risk inference
-└── frontend/
-    ├── Dockerfile
-    ├── package.json
-    ├── src/
-    │   ├── components/
-    │   │   ├── Map3D.tsx       # MapLibre GL 3D map + hazards + routes
-    │   │   ├── SearchPanel.tsx # origin/destination + fastest vs safest
-    │   │   ├── ReportModal.tsx # camera/upload, depth picker, privacy consent
-    │   │   ├── NearbyPanel.tsx # nearby hazards HUD + confirm/clear votes
-    │   │   └── ForecastToggle.tsx # future-risk overlay & proactive routing
-    │   ├── sw.ts               # PWA service worker + offline queue
-    │   └── App.tsx
-    └── public/manifest.json
-```
+- OpenCV face & license-plate detection + Gaussian blur before storing images
+- EXIF identifying fields stripped after GPS/timestamp extraction
+- Pseudonymous `user_id` only (no phone/real name)
+- Raw images deleted after 30 days (configurable)
+- Exact coordinates coarsened once hazard is RESOLVED
+- DPDP consent checkbox required for report submission
 
-## Database Schema
-
-Implemented via SQLAlchemy + GeoAlchemy2 (`backend/app/models/schemas.py`):
-
-- `users` — id, pseudonym, reputation, report_count, created_at
-- `road_edges` — id, osm_way_id, name, geom (LineString 4326), length_m, base_cost, elevation_m, hazard_factor
-- `reports` — id, user_id, edge_id, geom (Point 4326), image_url, image_phash, obstacle_type, reported_severity, taken_at, cnn_prob, predicted_depth, meta_flags, geo_time_score, created_at
-- `hazard_clusters` — id, edge_id, geom, obstacle_type, support, trust, severity, status, confirmations, clear_votes, updated_at, expires_at
-- `hazard_audit_logs` — id, cluster_id, stage, details (JSONB), created_at
-
-## API Endpoints
-
-| Method | Endpoint | Description |
-|--------|----------|-------------|
-| GET | `/health` | Health check |
-| POST | `/api/v1/reports` | Submit a crowdsourced report (ingest + verify) |
-| GET | `/api/v1/hazards/nearby?lat&lon&radius_m` | Nearby hazards (PostGIS ST_DWithin) |
-| POST | `/api/v1/route?origin_lat&origin_lon&dest_lat&dest_lon&penalty_multiplier` | Fastest vs safest routing |
-| GET | `/api/v1/predictions/future?lat&lon&horizon_hours` | Future risk forecast |
-| GET | `/api/v1/moderator/queue` | Borderline/flagged reports for moderation |
-| WS | `/api/v1/alerts?client_id=&bbox=` | Live nearby hazard alerts |
-
-Interactive docs: `http://localhost:8000/docs` (Swagger UI)
-
-## Trust Model (Stage 5)
-
-```
-T = 0.35·I + 0.25·G + 0.20·D + 0.20·P
-T(t) = T₀ · e^(−k·Δt)     (exponential time decay)
-```
-
-- `I` = calibrated CNN image confidence
-- `G` = geo-time consistency (EXIF GPS vs device GPS, road-edge proximity, freshness)
-- `D` = duplicate-cluster support (ST_ClusterDBSCAN)
-- `P` = peer confirmations weighted by reporter reputation
-
-Lifecycle: `SUBMITTED → UNVERIFIED (T<0.40) → PROVISIONAL (0.40≤T<0.70) → TRUSTED (T≥0.70) → RESOLVED`
-
-## Routing (Stage 6)
-
-```
-edge_cost = length_m × (1 + A × severity × trust × freshness)   (A = 5 default)
-```
-
-Returns **two routes** per query: Fastest (baseline) and Safest (hazard-weighted),
-with % detour overhead and avoided-hazards listed. Never deletes road edges — if
-every path is obstructed, returns the least-hazardous route with a warning banner.
-
-## ML Training Pipeline
-
-Run from the `ml/` directory:
+## 🧪 Testing
 
 ```bash
-# Vision: bootstrap sample data, train, calibrate, evaluate, export ONNX
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-cd vision
-python train.py --data-root ./data --bootstrap --epochs 5 --save-path model.pth
-python calibrate.py --model-path model.pth --data-root ./data --out-path calibrated_model.pth
-python evaluate.py --model-path calibrated_model.pth --data-root ./data --calibrated --out-dir ./eval_output
-python export_onnx.py --model-path calibrated_model.pth --calibrated --out-path model.onnx
-
-# Forecast: train future-risk model
-cd ../forecast
-python forecast_train.py --out-path forecast_model.joblib
-python forecast_predict.py --cluster-freq 2 --elevation 45 --hour 14 --rainfall-mm 12
-```
-
-Dataset folder format (structured `train/`, `val/`, `test/`):
-
-```
-data/
-  train/flooded/*.jpg
-  train/wet/*.jpg
-  train/dry_road/*.jpg
-  train/fallen_tree/*.jpg
-  train/roadblock/*.jpg
-  train/pothole/*.jpg
-  val/...   test/...
-```
-
-Severity can be encoded in filename suffix (`_ankle`, `_knee`, `_vehicle_deep`) for the optional multi-task head.
-
-## Testing
-
-```bash
+# Backend tests
 cd backend
 pip install -r requirements.txt
 pytest tests/ -v
+
+# Frontend type check
+cd frontend
+npm ci
+npx tsc --noEmit
 ```
 
-Tests cover: trust formula, lifecycle thresholds, exponential decay, severity mapping, edge-cost formula.
+## 📈 Monitoring
 
-## Privacy (DPDP Act, 2023)
+Production deploy includes:
+- **Prometheus** - metrics collection (port 9090)
+- **Grafana** - dashboards (port 3000)
+- **Alertmanager** - alerting rules
+- Structured JSON logging with correlation IDs
 
-- OpenCV Haar/DNN face & license-plate detection + Gaussian blur **before** persisting images
-- EXIF identifying fields stripped after GPS/timestamp extraction
-- Pseudonymous `user_id` only (no phone/real name)
-- Raw images deleted after 30 days; exact coordinates coarsened once `RESOLVED`
+See [PRODUCTION.md](./PRODUCTION.md) for monitoring configuration.
 
-## Simulation / Drill Mode
-
-A "Simulate Drill" control injects sample reports and drives a cluster through
-`UNVERIFIED → PROVISIONAL → TRUSTED`, broadcasts a WebSocket alert, and
-redirects an active 3D route in real time (frontend control wired to `/api/v1/reports` + WS alerts).
-
-## License
+## 📄 License
 
 MIT — build on it, extend it, deploy it for your city's monsoon resilience.
+
+## 🤝 Contributing
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feature/amazing-feature`)
+3. Commit your changes (`git commit -m 'Add amazing feature'`)
+4. Push to the branch (`git push origin feature/amazing-feature`)
+5. Open a Pull Request
+
+## 📞 Support
+
+- Documentation: [PRODUCTION.md](./PRODUCTION.md)
+- Security: [SECURITY.md](./SECURITY.md)
+- Issues: GitHub Issues
+- Email: ops@srp.example.com

@@ -1,5 +1,10 @@
-"""Unit tests for dynamic edge-cost routing (BUILD_PROMPT.md Section 4)."""
+"""Unit tests for dynamic edge-cost routing (BUILD_PROMPT.md Section 4).
 
+Includes pure-function unit tests plus API-level route-calculation tests that
+exercise POST /api/v1/route through the ASGI test client.
+"""
+
+from app.models.schemas import RoadEdge
 from app.services.routing import (
     _severity_weight,
     _freshness,
@@ -116,3 +121,66 @@ def test_connected_graph_detours_around_flooded_edge():
     assert safest_eids == [2, 3, 4]
     coords = _assemble_polyline(safest_eids, safest_nodes, geoms)
     assert len(coords) == 4
+
+
+# ---------------------------------------------------------------------------
+# API-level route calculation tests (POST /api/v1/route)
+# ---------------------------------------------------------------------------
+
+
+async def test_route_calculation_valid_coordinates(client, session):
+    """With a seeded road edge, /api/v1/route returns fastest + safest routes."""
+    session.add(
+        RoadEdge(
+            osm_way_id="way-1",
+            name="Main St",
+            geom="SRID=4326;LINESTRING(76.63 8.91, 76.631 8.91)",
+            length_m=100.0,
+            base_cost=1.0,
+            elevation_m=50.0,
+            hazard_factor=0.0,
+        )
+    )
+    await session.flush()
+
+    resp = await client.post(
+        "/api/v1/route",
+        params={
+            "origin_lat": 8.91,
+            "origin_lon": 76.63,
+            "dest_lat": 8.91,
+            "dest_lon": 76.631,
+            "penalty_multiplier": 5.0,
+            "proactive": False,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) >= {"fastest", "safest", "penalty_multiplier", "proactive"}
+    assert body["penalty_multiplier"] == 5.0
+    assert body["fastest"]["edge_count"] >= 1
+    assert body["safest"]["edge_count"] >= 1
+    assert len(body["fastest"]["path"]) >= 2
+    assert len(body["safest"]["path"]) >= 2
+
+
+async def test_route_calculation_no_road_network(client):
+    """With no road edges in the DB, the endpoint degrades to a corridor route
+    instead of erroring."""
+    resp = await client.post(
+        "/api/v1/route",
+        params={
+            "origin_lat": 8.91,
+            "origin_lon": 76.63,
+            "dest_lat": 8.92,
+            "dest_lon": 76.64,
+            "penalty_multiplier": 5.0,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) >= {"fastest", "safest"}
+    assert len(body["fastest"]["path"]) >= 2
+    assert len(body["safest"]["path"]) >= 2
+    assert body["fastest"]["distance_m"] > 0
+

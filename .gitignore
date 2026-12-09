@@ -1,13 +1,106 @@
+# ============================================================================
+# SRP - .gitignore
+# ============================================================================
+
+# Python
 __pycache__/
-*.pyc
-.env
-.venv/
-node_modules/
-dist/
+*.py[cod]
+*$py.class
+*.so
+.Python
 build/
-uploads/
-*.log
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+.venv/
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
 .DS_Store
-.vite/
+Thumbs.db
+
+# Environment files
+.env
+.env.production
+.env.local
+.env.*.local
+! .env.example
+! .env.production.example
+
+# Docker
+.docker/
+docker-compose.override.yml
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Uploads (user-generated content)
+uploads/
+*.jpeg
+*.jpg
+*.png
+*.webp
+
+# Frontend
+node_modules/
+npm-debug.log
+yarn.lock
+package-lock.json
+dist/
+.build/
+*.tsbuildinfo
+
+# ML models and data
+ml_models/
+*.onnx
+*.pth
+*.joblib
+ml/data/
+*.csv
+
+# Coverage
 .coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
 .tox/
+
+# Misc
+*.tmp
+*.bak
+*.swp
+
+# ML dataset
+data/
+
+# TypeScript
+*.tsbuildinfo

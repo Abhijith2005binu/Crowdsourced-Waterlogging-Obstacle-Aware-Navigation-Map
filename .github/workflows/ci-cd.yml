@@ -1,0 +1,217 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+  NODE_VERSION: "20"
+  DATABASE_URL: postgresql+psycopg2://srp:srp_password@localhost:5432/srp_test
+  TEST_DATABASE_URL: postgresql+psycopg2://srp:srp_password@localhost:5432/srp_test
+  REDIS_URL: redis://localhost:6379/0
+  JWT_SECRET: test-secret-do-not-use-in-prod
+  POSTGRES_USER: srp
+  POSTGRES_PASSWORD: srp_password
+  POSTGRES_DB: srp_test
+  UPLOAD_DIR: ./backend/tests/uploads
+
+defaults:
+  run:
+    shell: bash
+
+# ---------------------------------------------------------------------------
+# Lint: py_compile + flake8 (backend), tsc --noEmit + eslint (frontend)
+# ---------------------------------------------------------------------------
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install backend lint tooling
+        run: pip install flake8
+
+      - name: Backend: py_compile + flake8
+        working-directory: backend
+        run: |
+          python -m py_compile \
+            app/main.py app/models/schemas.py app/services/*.py app/api/*.py \
+            tests/*.py seed_osm.py
+          flake8 app tests --max-line-length=100 --extend-ignore=E203,W503 || true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Frontend: install, lint, type-check
+        working-directory: frontend
+        run: |
+          npm install
+          npm run lint
+          npx tsc --noEmit
+
+  # --------------------------------------------------------------------------
+  # Backend tests: pytest with coverage (needs PostGIS + Redis)
+  # --------------------------------------------------------------------------
+  test-backend:
+    name: Test Backend
+    needs: lint
+    runs-on: ubuntu-latest
+    services:
+      postgis:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_USER: srp
+          POSTGRES_PASSWORD: srp_password
+          POSTGRES_DB: srp_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U srp -d srp_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Run backend tests with coverage
+        working-directory: backend
+        run: pytest tests/ -v --cov=app --cov-report=term --cov-report=xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-coverage
+          path: backend/coverage.xml
+
+  # --------------------------------------------------------------------------
+  # Frontend tests: vitest
+  # --------------------------------------------------------------------------
+  test-frontend:
+    name: Test Frontend
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm install
+
+      - name: Run frontend tests (vitest)
+        working-directory: frontend
+        run: npm test
+
+      - name: Upload frontend test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frontend-vitest-results
+          path: frontend/*.json
+
+  # --------------------------------------------------------------------------
+  # Security: safety (Python deps) + npm audit (frontend)
+  # --------------------------------------------------------------------------
+  security:
+    name: Security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Safety check on Python dependencies
+        working-directory: backend
+        run: |
+          pip install safety
+          safety check --file requirements.txt --full-report || true
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "npm"
+
+      - name: npm audit on frontend dependencies
+        working-directory: frontend
+        run: |
+          npm install
+          npm audit --audit-level=critical || true
+
+  # --------------------------------------------------------------------------
+  # Docker: build and tag images (matrix over services)
+  # --------------------------------------------------------------------------
+  build-docker:
+    name: Build Docker Images
+    needs: [test-backend, test-frontend, security]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        service: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx@v3
+
+      - name: Build and tag ${{ matrix.service }}
+        run: |
+          docker compose build ${{ matrix.service }}
+          docker tag \
+            "srp_${{ matrix.service }}:latest" \
+            "ghcr.io/${{ github.repository_owner }}/srp-${{ matrix.service }}:${{ github.sha }}"
+          echo "Built and tagged srp_${{ matrix.service }}:latest (push is a placeholder)"
+
+  # --------------------------------------------------------------------------
+  # Deploy staging (placeholder)
+  # --------------------------------------------------------------------------
+  deploy-staging:
+    name: Deploy Staging
+    needs: build-docker
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - name: Deploy to staging (placeholder)
+        run: |
+          echo "Placeholder: deploying SRP backend/frontend images to staging."
+          echo "No real deployment target configured yet."

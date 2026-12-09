@@ -34,11 +34,28 @@ class User(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     pseudonym = Column(String(64), unique=True, nullable=False, index=True)
+    email = Column(String(255), unique=True, nullable=True, index=True)
+    password_hash = Column(String(255), nullable=True)
+    is_active = Column(Boolean, default=True, nullable=False)
+    consent = Column(Boolean, default=False, nullable=False)
+    google_sub = Column(String(255), unique=True, nullable=True, index=True)
+    auth_provider = Column(String(32), default="local", nullable=False)
     reputation = Column(Float, default=1.0, nullable=False)
     report_count = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     reports = relationship("Report", back_populates="user", cascade="all, delete-orphan")
+
+
+class RefreshToken(Base):
+    __tablename__ = "refresh_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    jti = Column(String(64), unique=True, nullable=False, index=True)
+    revoked = Column(Boolean, default=False, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class RoadEdge(Base):

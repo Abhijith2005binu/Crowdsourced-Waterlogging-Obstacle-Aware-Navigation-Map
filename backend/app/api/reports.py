@@ -1,4 +1,4 @@
-"""Report ingest + verify (Stages 2 & 3)."""
+"""Report ingest + verify (Stages 2 & 3) with security hardening."""
 
 import os
 import uuid
@@ -7,6 +7,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, s
 from sqlalchemy import select, func
 
 from app.api.deps import SessionDep, UserDep
+from app.middleware.security import limiter
 from app.models.schemas import Report, User, RoadEdge, HazardAuditLog
 from app.services.trust_engine import compute_trust, lifecycle_status
 from app.services.clustering import cluster_reports, haversine_m
@@ -22,6 +23,23 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 EXT_MAP = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 MAX_IMAGE_MB = 8
+
+MIN_LAT, MAX_LAT = -90.0, 90.0
+MIN_LON, MAX_LON = -180.0, 180.0
+
+
+def _validate_coordinates(lat: float, lon: float) -> None:
+    """Reject out-of-range latitude/longitude with a clear error message."""
+    if not (MIN_LAT <= lat <= MAX_LAT):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Latitude must be between {MIN_LAT} and {MAX_LAT} degrees, got {lat}.",
+        )
+    if not (MIN_LON <= lon <= MAX_LON):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Longitude must be between {MIN_LON} and {MAX_LON} degrees, got {lon}.",
+        )
 
 
 async def _ensure_user_id(session: SessionDep, user: dict) -> int:
@@ -97,7 +115,12 @@ def _compute_geo_time_score(
     return max(0.0, min(1.0, round(score, 3)))
 
 
-@router.post("/reports", status_code=status.HTTP_201_CREATED, summary="Submit a crowdsourced report")
+@router.post(
+    "/reports",
+    status_code=status.HTTP_201_CREATED,
+    summary="Submit a crowdsourced report",
+)
+@limiter.limit("10/minute")
 async def submit_report(
     request: Request,
     session: SessionDep,
@@ -109,7 +132,12 @@ async def submit_report(
     taken_at: str | None = Form(None),
     image: UploadFile | None = File(None),
 ):
+    # --- Input validation ---
+    _validate_coordinates(lat, lon)
+
+    # --- Rate limiting (slowapi per-IP + Redis per-device/per-area) ---
     await _check_rate_limit(request, user, lat, lon)
+
     db_user_id = await _ensure_user_id(session, user)
 
     image_url = None
@@ -118,10 +146,24 @@ async def submit_report(
 
     if image is not None:
         if image.content_type not in ALLOWED_IMAGE_TYPES:
-            raise HTTPException(400, "Unsupported image type (jpeg/png/webp)")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"Unsupported image type '{image.content_type}'. "
+                    f"Allowed types: {', '.join(sorted(ALLOWED_IMAGE_TYPES))}."
+                ),
+            )
         contents = await image.read()
+        if len(contents) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Uploaded image is empty.",
+            )
         if len(contents) > MAX_IMAGE_MB * 1024 * 1024:
-            raise HTTPException(400, f"Image exceeds {MAX_IMAGE_MB}MB")
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Image exceeds maximum size of {MAX_IMAGE_MB} MB.",
+            )
 
         ext = EXT_MAP.get(image.content_type, ".jpg")
         safe_name = f"{uuid.uuid4().hex}{ext}"

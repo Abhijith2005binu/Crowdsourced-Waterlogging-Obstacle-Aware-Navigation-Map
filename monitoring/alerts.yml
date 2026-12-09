@@ -1,0 +1,62 @@
+groups:
+  - name: srp_alerts
+    rules:
+      # Backend down
+      - alert: SRPBackendDown
+        expr: up{job="srp-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "SRP Backend is down"
+          description: "The SRP backend instance has been down for more than 1 minute."
+
+      # High error rate
+      - alert: SRPHighErrorRate
+        expr: rate(http_requests_total{status=~"5.."}[5m]) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High error rate on SRP backend"
+          description: "Error rate is above 10% over the last 5 minutes."
+
+      # Database down
+      - alert: SRPDatabaseDown
+        expr: up{job="postgres"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PostgreSQL is down"
+          description: "The PostgreSQL database instance is down."
+
+      # Redis down
+      - alert: SRPRedisDown
+        expr: up{job="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down"
+          description: "The Redis cache instance is down."
+
+      # High memory usage
+      - alert: SRPHighMemoryUsage
+        expr: container_memory_usage_bytes / container_spec_memory_limit_bytes > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Container memory usage is above 90%."
+
+      # Disk space low
+      - alert: SRPDiskSpaceLow
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space"
+          description: "Root filesystem has less than 10% free space."

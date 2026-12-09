@@ -327,7 +327,7 @@ export default function Map3D({
     });
 
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
-    map.addControl(new maplibregl.ScaleControl(), "bottom-right");
+    map.addControl(new maplibregl.ScaleControl({}), "bottom-right");
 
     map.on("load", () => {
       attachCustomLayers(map);

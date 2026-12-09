@@ -2,11 +2,12 @@
 set -euo pipefail
 
 echo "[entrypoint] Waiting for PostGIS..."
-for i in {1..60}; do
+for i in $(seq 1 60); do
   if pg_isready -h "${POSTGRES_HOST:-postgis}" -p "${POSTGRES_PORT:-5432}" -U "${POSTGRES_USER:-srp}" >/dev/null 2>&1; then
     echo "[entrypoint] PostGIS ready."
     break
   fi
+  echo "[entrypoint] PostGIS not ready, retrying ($i/60)..."
   sleep 2
 done
 
@@ -19,4 +20,4 @@ if [ "${SEED_OSM:-false}" = "true" ]; then
 fi
 
 echo "[entrypoint] Starting FastAPI..."
-exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers "${WORKERS:-1}"
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --workers "${WORKERS:-4}"

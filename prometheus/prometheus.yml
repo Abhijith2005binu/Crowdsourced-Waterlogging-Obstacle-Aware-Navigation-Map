@@ -1,0 +1,16 @@
+# SRP production Prometheus configuration.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # SRP FastAPI backend (exposes /metrics via the metrics middleware)
+  - job_name: "srp-backend"
+    honor_labels: true
+    static_configs:
+      - targets: ["backend:8000"]
+
+  # Prometheus self-monitoring
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["prometheus:9090"]
