@@ -17,6 +17,35 @@ from sqlalchemy.orm import sessionmaker
 from app.models.schemas import Base, RoadEdge, HazardCluster
 
 
+def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    R = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(a))
+
+
+def _interpolate_points(lon1: float, lat1: float, lon2: float, lat2: float, step_m: float = 30.0) -> list[tuple[float, float]]:
+    """Interpolate intermediate points along a line segment at regular meter intervals."""
+    dist = _haversine_m(lon1, lat1, lon2, lat2)
+    if dist < step_m:
+        return [(lon1, lat1), (lon2, lat2)]
+    n = max(2, int(dist / step_m))
+    points = []
+    for i in range(n + 1):
+        t = i / n
+        lon = lon1 + (lon2 - lon1) * t
+        lat = lat1 + (lat2 - lat1) * t
+        points.append((lon, lat))
+    return points
+
+
+def _linestring_from_points(points: list[tuple[float, float]]) -> str:
+    pts = ", ".join(f"{lon} {lat}" for lon, lat in points)
+    return f"SRID=4326;LINESTRING({pts})"
+
+
 def _synthetic_grid(
     center_lat: float,
     center_lon: float,
@@ -41,11 +70,12 @@ def _synthetic_grid(
         for c_idx in range(n - 1):
             lon1, lon2 = lons[c_idx], lons[c_idx + 1]
             elev = base_elevation - 3.5 if (r_idx == n // 2 or c_idx == n // 2) else base_elevation
+            pts = _interpolate_points(lon1, lat, lon2, lat)
             edges.append(
                 RoadEdge(
                     osm_way_id=f"{prefix}_h_{eid}",
                     name=f"Cross St {r_idx + 1}-{c_idx + 1}",
-                    geom=f"SRID=4326;LINESTRING({lon1} {lat}, {lon2} {lat})",
+                    geom=_linestring_from_points(pts),
                     length_m=float(spacing_m),
                     base_cost=1.0,
                     elevation_m=elev,
@@ -59,11 +89,12 @@ def _synthetic_grid(
         for r_idx in range(n - 1):
             lat1, lat2 = lats[r_idx], lats[r_idx + 1]
             elev = base_elevation - 3.5 if (r_idx == n // 2 or c_idx == n // 2) else base_elevation
+            pts = _interpolate_points(lon, lat1, lon, lat2)
             edges.append(
                 RoadEdge(
                     osm_way_id=f"{prefix}_v_{eid}",
                     name=f"Main Ave {c_idx + 1}-{r_idx + 1}",
-                    geom=f"SRID=4326;LINESTRING({lon} {lat1}, {lon} {lat2})",
+                    geom=_linestring_from_points(pts),
                     length_m=float(spacing_m),
                     base_cost=1.0,
                     elevation_m=elev,

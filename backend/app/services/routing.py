@@ -58,13 +58,29 @@ def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     return 2 * R * math.asin(math.sqrt(a))
 
 
-def _edge_cost(edge, clusters, A: float, proactive: bool = False) -> float:
+def _edge_cost(edge, clusters, A: float, geoms_by_id: Dict | None = None, proactive: bool = False) -> float:
+    if geoms_by_id is None:
+        geoms_by_id = {}
     base = edge.length_m * edge.base_cost
     penalty_sum = 0.0
+    edge_coords = geoms_by_id.get(edge.id, [])
     for c in clusters:
-        if getattr(c, "edge_id", None) == edge.id and c.status in ("PROVISIONAL", "TRUSTED"):
+        # Penalty applies if cluster is on this edge OR within 60m of it
+        on_edge = getattr(c, "edge_id", None) == edge.id
+        near_edge = False
+        if not on_edge and edge_coords:
+            clat = getattr(c, "_lat", None)
+            clon = getattr(c, "_lon", None)
+            if clat is not None and clon is not None:
+                # Approximate distance from cluster to any point on the edge
+                min_dist = min(
+                    _haversine_m(clon, clat, p[0], p[1]) for p in edge_coords
+                )
+                near_edge = min_dist <= 100.0
+        if (on_edge or near_edge) and c.status in ("PROVISIONAL", "TRUSTED"):
             sev = _severity_weight(c.severity)
             fresh = _freshness(c.updated_at)
+            # Stronger penalty so safest route actually detours around hazards
             penalty_sum += A * sev * c.trust * fresh
     if proactive:
         elev = getattr(edge, "elevation_m", 50.0) or 50.0
@@ -79,6 +95,25 @@ def _edge_cost(edge, clusters, A: float, proactive: bool = False) -> float:
 
 def _node_key(lon: float, lat: float) -> Tuple[float, float]:
     return (round(lon, 5), round(lat, 5))
+
+
+def _is_cluster_near_edge(
+    c, edge_id: int, geoms_by_id: Dict[int, List[Tuple[float, float]]]
+) -> bool:
+    """Check if a hazard cluster is on or within 100m of a road edge."""
+    if getattr(c, "edge_id", None) == edge_id:
+        return True
+    edge_coords = geoms_by_id.get(edge_id, [])
+    if not edge_coords:
+        return False
+    clat = getattr(c, "_lat", None)
+    clon = getattr(c, "_lon", None)
+    if clat is None or clon is None:
+        return False
+    min_dist = min(
+        _haversine_m(clon, clat, p[0], p[1]) for p in edge_coords
+    )
+    return min_dist <= 100.0
 
 
 def _build_vertex_graph(
@@ -324,7 +359,7 @@ async def compute_routes(
     )
     safest_eids, safest_nodes, safest_weighted_cost = _dijkstra_nodes(
         adj, edge_by_id, start_node, goal_node,
-        lambda e: _edge_cost(e, clusters, A, proactive=proactive),
+        lambda e: _edge_cost(e, clusters, A, geoms_by_id, proactive=proactive),
     )
 
     if not fastest_nodes and not safest_nodes:
@@ -364,7 +399,7 @@ async def compute_routes(
     hazards_on_fastest = []
     for eid in fastest_eids:
         for c in clusters:
-            if c.edge_id == eid and c.status in ("PROVISIONAL", "TRUSTED"):
+            if _is_cluster_near_edge(c, eid, geoms_by_id) and c.status in ("PROVISIONAL", "TRUSTED"):
                 item = {
                     "edge_id": eid,
                     "cluster_id": c.id,
@@ -380,7 +415,7 @@ async def compute_routes(
     hazards_on_safest = []
     for eid in safest_eids:
         for c in clusters:
-            if c.edge_id == eid and c.status in ("PROVISIONAL", "TRUSTED"):
+            if _is_cluster_near_edge(c, eid, geoms_by_id) and c.status in ("PROVISIONAL", "TRUSTED"):
                 hazards_on_safest.append(
                     {
                         "edge_id": eid,
