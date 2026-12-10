@@ -1,4 +1,4 @@
-# SRP — 3-D Crowdsourced Waterlogging & Obstacle-Aware Navigation Map
+# GEOFLUX — 3-D Crowdsourced Waterlogging & Obstacle-Aware Navigation Map
 
 Production-ready scaffold for crowdsourced waterlogging and obstacle reporting with safe navigation routes. Built for monsoon resilience and urban flood management.
 
