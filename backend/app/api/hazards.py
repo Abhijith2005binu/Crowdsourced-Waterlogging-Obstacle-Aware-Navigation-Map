@@ -60,7 +60,7 @@ async def nearby_hazards(
             updated_at = updated_at.replace(tzinfo=timezone.utc)
         age_hours = (now - updated_at).total_seconds() / 3600.0 if updated_at else 0.0
         decayed = decay_trust(c.trust, age_hours) if age_hours > 0 else c.trust
-        if should_resolve(c.status, decayed, updated_at, c.clear_votes, c.confirmations):
+        if should_resolve(c.status, c.trust, updated_at, c.clear_votes, c.confirmations):
             continue
         out.append(
             {
