@@ -1,4 +1,4 @@
-"""SRP FastAPI application — production entry point.
+"""GeoFlux FastAPI application — production entry point.
 
 REST routers:
   /api/v1/reports          POST  - submit crowdsourced report (multipart)
@@ -128,7 +128,7 @@ async def lifespan(app: FastAPI):
 # App
 # ---------------------------------------------------------------------------
 app = FastAPI(
-    title="SRP — Waterlogging & Obstacle-Aware Navigation Map",
+    title="GeoFlux — Waterlogging & Obstacle-Aware Navigation Map",
     version="1.0.0",
     lifespan=lifespan,
     docs_url="/docs",
@@ -248,4 +248,4 @@ app.include_router(demo.router, prefix="/api/v1", tags=["demo"])
 # ---------------------------------------------------------------------------
 @app.get("/health", tags=["health"])
 async def health():
-    return {"status": "ok", "service": "srp-backend", "version": "1.0.0"}
+    return {"status": "ok", "service": "geoflux-backend", "version": "1.0.0"}

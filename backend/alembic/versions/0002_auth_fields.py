@@ -20,7 +20,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.add_column(
-        "users", sa.Column("email", sa.String(length=255), nullable=True, index=True)
+        "users", sa.Column("email", sa.String(length=255), nullable=True)
     )
     op.add_column(
         "users", sa.Column("password_hash", sa.String(length=255), nullable=True)
@@ -44,7 +44,7 @@ def upgrade() -> None:
     op.add_column(
         "users",
         sa.Column(
-            "google_sub", sa.String(length=255), nullable=True, index=True
+            "google_sub", sa.String(length=255), nullable=True
         ),
     )
     op.add_column(
@@ -66,7 +66,6 @@ def upgrade() -> None:
             "user_id",
             sa.Integer(),
             nullable=False,
-            index=True,
         ),
         sa.Column("jti", sa.String(length=64), nullable=False, index=True),
         sa.Column("revoked", sa.Boolean(), nullable=False, server_default="false"),

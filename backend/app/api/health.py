@@ -19,10 +19,10 @@ router = APIRouter(tags=["health"])
 
 @router.get("/health", summary="Overall service status")
 async def health():
-    """Overall status of the SRP backend service."""
+    """Overall status of the GeoFlux backend service."""
     return {
         "status": "ok",
-        "service": "srp-backend",
+        "service": "geoflux-backend",
         "version": "1.0.0",
     }
 

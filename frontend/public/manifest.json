@@ -1,17 +1,22 @@
 {
-  "name": "SRP — Waterlogging & Obstacle Navigation Map",
-  "short_name": "SRP",
-  "description": "Crowdsourced waterlogging & obstacle-aware 3D navigation map",
+  "name": "GeoFlux — 3-D Waterlogging & Obstacle Navigation Map",
+  "short_name": "GeoFlux",
+  "description": "GeoFlux crowdsourced waterlogging & obstacle-aware 3-D navigation map",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#071224",
+  "theme_color": "#071224",
   "orientation": "portrait",
   "icons": [
     {
-      "src": "/vite.svg",
-      "sizes": "192x192",
-      "type": "image/svg+xml"
+      "src": "/geoflux-icon.png",
+      "sizes": "256x256",
+      "type": "image/png"
+    },
+    {
+      "src": "/geoflux-logo.jpg",
+      "sizes": "1024x682",
+      "type": "image/jpeg"
     }
   ]
 }

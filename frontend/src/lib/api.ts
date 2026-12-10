@@ -3,6 +3,12 @@ const REFRESH_ENDPOINT = "/auth/refresh";
 const TOKEN_KEY = "srp_token";
 const REFRESH_TOKEN_KEY = "srp_refresh_token";
 
+export function uploadAssetUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith("http")) return path;
+  return `${BASE_URL}${path.startsWith("/") ? "" : "/"}${path}`;
+}
+
 let isRefreshing = false;
 let refreshPromise: Promise<string | null> | null = null;
 
@@ -254,7 +260,12 @@ export const api = {
     ).then((r) => json(r)),
 
   // ---- Predictions ----
-  futureRisk: (lat: number, lon: number, horizonHours = 3, rainfallMm = 14) =>
+  futureRisk: (
+    lat: number,
+    lon: number,
+    horizonHours = 3,
+    rainfallMm = 14
+  ): Promise<{ future_risk_probability?: number; [key: string]: any }> =>
     request(
       `/api/v1/predictions/future?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}&rainfall_mm=${rainfallMm}`
     ).then((r) => json(r)),
@@ -264,13 +275,17 @@ export const api = {
     lon: number,
     horizonHours = 3,
     radiusM = 2000
-  ) =>
+  ): Promise<GeoJSON.FeatureCollection> =>
     request(
       `/api/v1/predictions/heatmap?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}&radius_m=${radiusM}`
     ).then((r) => json(r)),
 
   // ---- Demo / Drill ----
-  simulateDrill: (lat: number, lon: number, severity = "knee-deep") =>
+  simulateDrill: (
+    lat: number,
+    lon: number,
+    severity = "knee-deep"
+  ): Promise<{ lat: number; lon: number; [key: string]: any }> =>
     request(
       `/api/v1/demo/simulate-drill?lat=${lat}&lon=${lon}&severity=${encodeURIComponent(severity)}`,
       { method: "POST" }

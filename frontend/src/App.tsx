@@ -323,13 +323,17 @@ export default function App() {
     <div className="flex flex-col h-screen overflow-hidden bg-slate-950 text-slate-100">
       <header className="z-20 flex items-center justify-between px-4 py-2.5 bg-slate-900/95 backdrop-blur border-b border-slate-800">
         <div className="flex items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-cyan-600 flex items-center justify-center text-slate-950 font-extrabold text-xs shadow-lg">
-            SRP
-          </div>
+          <img
+            src="/geoflux-icon.png"
+            alt="GeoFlux logo"
+            className="w-9 h-9 rounded-lg object-cover border border-cyan-500/40 shadow-lg"
+          />
           <div>
-            <span className="font-semibold tracking-tight text-base">SRP 3-D Map</span>
+            <span className="font-extrabold tracking-wider text-base text-white">
+              GEO<span className="text-cyan-400">FLUX</span>
+            </span>
             <span className="hidden sm:inline text-xs text-slate-400 ml-2">
-              Crowdsourced Waterlogging &amp; Flood-Aware Routing
+              3-D Waterlogging &amp; Flood-Aware Routing
             </span>
           </div>
         </div>

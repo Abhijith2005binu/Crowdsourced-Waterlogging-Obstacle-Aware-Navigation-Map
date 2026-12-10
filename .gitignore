@@ -69,6 +69,8 @@ uploads/
 *.jpg
 *.png
 *.webp
+!frontend/public/*.jpg
+!frontend/public/*.png
 
 # Frontend
 node_modules/

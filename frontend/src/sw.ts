@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 
-const CACHE_NAME = "srp-v2";
-const ASSETS = ["/", "/index.html", "/manifest.json"];
+const CACHE_NAME = "geoflux-v1";
+const ASSETS = ["/", "/index.html", "/manifest.json", "/geoflux-icon.png", "/geoflux-logo.jpg"];
 
 self.addEventListener("install", (event: any) => {
   event.waitUntil(
