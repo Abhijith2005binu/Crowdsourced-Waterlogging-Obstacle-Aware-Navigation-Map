@@ -26,8 +26,8 @@ def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     return 2 * R * math.asin(math.sqrt(a))
 
 
-def _interpolate_points(lon1: float, lat1: float, lon2: float, lat2: float, step_m: float = 30.0) -> list[tuple[float, float]]:
-    """Interpolate intermediate points along a line segment at regular meter intervals."""
+def _interpolate_points(lon1: float, lat1: float, lon2: float, lat2: float, step_m: float = 10.0) -> list[tuple[float, float]]:
+    """Interpolate intermediate points along a line segment at regular meter intervals (10m for high precision)."""
     dist = _haversine_m(lon1, lat1, lon2, lat2)
     if dist < step_m:
         return [(lon1, lat1), (lon2, lat2)]
