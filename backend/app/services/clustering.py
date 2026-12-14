@@ -97,7 +97,7 @@ async def cluster_reports(
         # Recompute trust with growing duplicate support (saturates at 5 reports)
         D = min(1.0, best.support / 5.0)
         net_votes = max(0, best.confirmations - best.clear_votes)
-        P = min(1.0, net_votes / 4.0)
+        P = min(1.0, net_votes / 3.0)
         new_trust = compute_trust(
             image_conf=report.cnn_prob,
             geo_time=report.geo_time_score,

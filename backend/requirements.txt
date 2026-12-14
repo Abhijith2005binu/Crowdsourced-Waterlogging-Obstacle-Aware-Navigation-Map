@@ -23,6 +23,7 @@ onnxruntime==1.16.3
 numpy==1.26.4
 shapely==2.0.3
 httpx==0.25.2
+osmnx==2.0.7
 pytest==8.2.0
 pytest-asyncio==0.23.3
 email-validator==2.1.0.post1

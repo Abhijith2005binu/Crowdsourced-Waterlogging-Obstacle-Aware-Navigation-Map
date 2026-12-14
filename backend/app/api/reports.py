@@ -5,6 +5,8 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile, status
 from sqlalchemy import select, func
+from geoalchemy2 import Geography
+from sqlalchemy import cast
 
 from app.api.deps import SessionDep, UserDep
 from app.middleware.security import limiter
@@ -84,7 +86,7 @@ def _compute_geo_time_score(
     lon: float,
     taken_at: datetime,
     privacy_flags: dict,
-    edge_dist_deg: float | None,
+    edge_dist_m: float | None,
 ) -> float:
     score = 0.65
     # Recency check: within last 10 minutes
@@ -108,8 +110,8 @@ def _compute_geo_time_score(
             score -= 0.30
             privacy_flags["gps_mismatch"] = True
 
-    # Proximity to a valid OSM road edge (~100m in degrees approx 0.001)
-    if edge_dist_deg is not None and edge_dist_deg <= 0.001:
+    # Proximity to a valid road edge, measured in meters.
+    if edge_dist_m is not None and edge_dist_m <= 100.0:
         score += 0.05
 
     return max(0.0, min(1.0, round(score, 3)))
@@ -212,15 +214,19 @@ async def submit_report(
 
     # Snap to nearest road edge
     pt = func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326)
+    pt_geography = cast(pt, Geography)
+    road_geography = cast(RoadEdge.geom, Geography)
+    edge_distance_m = func.ST_Distance(road_geography, pt_geography)
     edge_result = await session.execute(
-        select(RoadEdge, func.ST_Distance(RoadEdge.geom, pt).label("dist"))
-        .order_by(func.ST_Distance(RoadEdge.geom, pt))
+        select(RoadEdge, edge_distance_m.label("dist"))
+        .where(func.ST_DWithin(road_geography, pt_geography, 100.0))
+        .order_by(edge_distance_m)
         .limit(1)
     )
     edge_row = edge_result.first()
     edge = edge_row[0] if edge_row else None
     edge_dist = float(edge_row[1]) if edge_row else None
-    edge_id = edge.id if edge and (edge_dist is not None and edge_dist < 0.02) else None
+    edge_id = edge.id if edge and (edge_dist is not None and edge_dist <= 100.0) else None
 
     geo_time_score = _compute_geo_time_score(lat, lon, parsed_taken_at, privacy_flags, edge_dist)
 

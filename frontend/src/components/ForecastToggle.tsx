@@ -60,8 +60,11 @@ export default function ForecastToggle({
           Proactive Routing
         </label>
         {risk !== null && (
-          <span className="font-mono text-cyan-300 font-semibold">
-            {Math.round(risk * 100)}% (+3h)
+          <span
+            className="font-mono text-cyan-300 font-semibold"
+            title="Area-level forecast near the current map center, not the risk score for a selected route."
+          >
+            Area {Math.round(risk * 100)}% (+3h)
           </span>
         )}
       </div>

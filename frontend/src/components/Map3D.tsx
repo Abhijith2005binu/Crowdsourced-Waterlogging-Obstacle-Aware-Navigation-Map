@@ -266,23 +266,6 @@ export default function Map3D({
       });
     }
 
-    if (!map.getSource("drive-puck")) {
-      map.addSource("drive-puck", {
-        type: "geojson",
-        data: { type: "FeatureCollection", features: [] },
-      });
-      map.addLayer({
-        id: "drive-puck-layer",
-        type: "circle",
-        source: "drive-puck",
-        paint: {
-          "circle-radius": 10,
-          "circle-color": "#38bdf8",
-          "circle-stroke-color": "#ffffff",
-          "circle-stroke-width": 3,
-        },
-      });
-    }
   }, [darkMode, showHeatmap]);
 
   useEffect(() => {
@@ -329,47 +312,61 @@ export default function Map3D({
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), "bottom-right");
     map.addControl(new maplibregl.ScaleControl({}), "bottom-right");
 
-    map.on("load", () => {
-      attachCustomLayers(map);
+    let layersInitialized = false;
+    const initializeMapLayers = () => {
+      if (layersInitialized) return;
+      layersInitialized = true;
+      try {
+        attachCustomLayers(map);
 
-      for (const status of ["unverified", "provisional", "trusted", "resolved"]) {
-        const layerId = `hazard-layer-${status}`;
-        map.on("mouseenter", layerId, () => {
-          if (!pickModeRef.current) map.getCanvas().style.cursor = "pointer";
-        });
-        map.on("mouseleave", layerId, () => {
-          map.getCanvas().style.cursor = pickModeRef.current ? "crosshair" : "";
-        });
-        map.on("click", layerId, (e) => {
-          if (pickModeRef.current) return;
-          if (!e.features?.length) return;
-          const props = e.features[0].properties as any;
-          const h: Hazard = {
-            ...props,
-            id: Number(props.id),
-            lat: Number(props.lat),
-            lon: Number(props.lon),
-            trust: Number(props.trust),
-            support: Number(props.support),
-          };
-          map.flyTo({ center: [h.lon, h.lat], zoom: 16.5, pitch: 60, duration: 1200 });
-          onHazardClickRef.current?.(h);
-        });
-      }
-
-      map.on("click", (e) => {
-        if (pickModeRef.current && onMapPickRef.current) {
-          onMapPickRef.current(e.lngLat.lat, e.lngLat.lng);
+        for (const status of ["unverified", "provisional", "trusted", "resolved"]) {
+          const layerId = `hazard-layer-${status}`;
+          map.on("mouseenter", layerId, () => {
+            if (!pickModeRef.current) map.getCanvas().style.cursor = "pointer";
+          });
+          map.on("mouseleave", layerId, () => {
+            map.getCanvas().style.cursor = pickModeRef.current ? "crosshair" : "";
+          });
+          map.on("click", layerId, (e) => {
+            if (pickModeRef.current) return;
+            if (!e.features?.length) return;
+            const props = e.features[0].properties as any;
+            const h: Hazard = {
+              ...props,
+              id: Number(props.id),
+              lat: Number(props.lat),
+              lon: Number(props.lon),
+              trust: Number(props.trust),
+              fresh_trust: Number(props.fresh_trust ?? props.trust),
+              support: Number(props.support),
+            };
+            map.flyTo({ center: [h.lon, h.lat], zoom: 16.5, pitch: 60, duration: 900 });
+            onHazardClickRef.current?.(h);
+          });
         }
-      });
 
-      map.on("moveend", () => {
-        const c = map.getCenter();
-        onCenterChangeRef.current?.(c.lat, c.lng);
-      });
+        map.on("click", (e) => {
+          if (pickModeRef.current && onMapPickRef.current) {
+            onMapPickRef.current(e.lngLat.lat, e.lngLat.lng);
+          }
+        });
 
-      setInitialized(true);
-    });
+        map.on("moveend", () => {
+          const c = map.getCenter();
+          onCenterChangeRef.current?.(c.lat, c.lng);
+        });
+      } catch (error) {
+        console.error("Failed to initialize custom map layers", error);
+      } finally {
+        // Keep valid route and hazard layers in sync even if an optional layer fails.
+        setInitialized(true);
+      }
+    };
+
+    // `load` waits for every visible tile; a slow terrain/tile source can delay it
+    // indefinitely. `style.load` is enough to safely attach and sync app layers.
+    map.once("style.load", initializeMapLayers);
+    map.once("load", initializeMapLayers);
 
     mapRef.current = map;
     return () => {
@@ -433,6 +430,47 @@ export default function Map3D({
     const fastest = routes.find((r) => r.label === "Fastest");
     const safest = routes.find((r) => r.label === "Safest");
 
+    // Recreate route layers here if another optional map layer failed to initialize.
+    if (!map.getSource("route-fastest")) {
+      map.addSource("route-fastest", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+    }
+    if (!map.getLayer("route-fastest-layer")) {
+      map.addLayer({
+        id: "route-fastest-layer",
+        type: "line",
+        source: "route-fastest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#f8fafc", "line-width": 7, "line-opacity": 0.9 },
+      });
+    }
+    if (!map.getSource("route-safest")) {
+      map.addSource("route-safest", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+      });
+    }
+    if (!map.getLayer("route-safest-glow")) {
+      map.addLayer({
+        id: "route-safest-glow",
+        type: "line",
+        source: "route-safest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#0891b2", "line-width": 13, "line-opacity": 0.55 },
+      });
+    }
+    if (!map.getLayer("route-safest-layer")) {
+      map.addLayer({
+        id: "route-safest-layer",
+        type: "line",
+        source: "route-safest",
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#22d3ee", "line-width": 7, "line-opacity": 1 },
+      });
+    }
+
     const toGeoJson = (f?: RouteFeature): GeoJSON.FeatureCollection => ({
       type: "FeatureCollection",
       features:
@@ -443,12 +481,11 @@ export default function Map3D({
 
     (map.getSource("route-fastest") as maplibregl.GeoJSONSource | undefined)?.setData(toGeoJson(fastest));
     (map.getSource("route-safest") as maplibregl.GeoJSONSource | undefined)?.setData(toGeoJson(safest));
-
     const allCoords = [...(fastest?.coords || []), ...(safest?.coords || [])];
     if (allCoords.length >= 2) {
       const bounds = new maplibregl.LngLatBounds(allCoords[0], allCoords[0]);
       for (const c of allCoords) bounds.extend(c);
-      map.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 410, right: 380 }, pitch: is3D ? 55 : 0, duration: 900 });
+      map.fitBounds(bounds, { padding: { top: 90, bottom: 90, left: 410, right: 380 }, pitch: is3D ? 55 : 0, duration: 700 });
     }
   }, [routes, initialized, is3D]);
 
@@ -496,7 +533,7 @@ export default function Map3D({
       center: [flyToTarget.lon, flyToTarget.lat],
       zoom: flyToTarget.zoom ?? 15,
       pitch: is3D ? 55 : 0,
-      duration: 1200,
+      duration: 900,
     });
   }, [flyToTarget, initialized, is3D]);
 
@@ -504,16 +541,44 @@ export default function Map3D({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !initialized) return;
-    const puckSrc = map.getSource("drive-puck") as maplibregl.GeoJSONSource | undefined;
     const safest = routesRef.current.find((r) => r.label === "Safest") || routesRef.current[0];
 
     if (!driving || !safest || safest.coords.length < 2) {
-      puckSrc?.setData({ type: "FeatureCollection", features: [] });
       return;
     }
 
     let step = 0;
     const coords = safest.coords;
+    const markerElement = document.createElement("div");
+    markerElement.setAttribute("aria-label", "Current navigation position");
+    Object.assign(markerElement.style, {
+      width: "34px",
+      height: "34px",
+      display: "grid",
+      placeItems: "center",
+      borderRadius: "50%",
+      background: "rgba(66, 133, 244, 0.2)",
+      border: "2px solid #ffffff",
+      boxShadow: "0 1px 8px rgba(15, 23, 42, 0.55)",
+    });
+    const arrowElement = document.createElement("div");
+    Object.assign(arrowElement.style, {
+      width: "17px",
+      height: "23px",
+      background: "#4285f4",
+      clipPath: "polygon(50% 0%, 100% 100%, 50% 78%, 0% 100%)",
+      filter: "drop-shadow(0 1px 1px rgba(15, 23, 42, 0.45))",
+    });
+    markerElement.appendChild(arrowElement);
+    const driveMarker = new maplibregl.Marker({
+      element: markerElement,
+      anchor: "center",
+      pitchAlignment: "viewport",
+      rotationAlignment: "viewport",
+    })
+      .setLngLat(coords[0])
+      .addTo(map);
+
     const timer = setInterval(() => {
       if (step >= coords.length) {
         clearInterval(timer);
@@ -523,27 +588,32 @@ export default function Map3D({
       const cur = coords[step];
       const next = coords[Math.min(step + 1, coords.length - 1)];
       const brg = step < coords.length - 1 ? bearingBetween(cur, next) : map.getBearing();
-      puckSrc?.setData({
-        type: "FeatureCollection",
-        features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: cur } }],
-      });
-      map.easeTo({ center: cur, zoom: 16.5, pitch: 65, bearing: brg, duration: 750 });
+      driveMarker.setLngLat(cur);
+      driveMarker.setRotation((brg - map.getBearing() + 360) % 360);
+      map.easeTo({ center: cur, zoom: 16.5, pitch: 65, bearing: brg, duration: 550 });
       step += 1;
-    }, 850);
+    }, 650);
 
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      driveMarker.remove();
+    };
   }, [driving, initialized]);
 
   const toggle3D = () => {
     const map = mapRef.current;
     const next = !is3D;
     setIs3D(next);
-    map?.easeTo({ pitch: next ? 55 : 0, bearing: next ? -15 : 0, duration: 600 });
+    map?.easeTo({ pitch: next ? 55 : 0, bearing: next ? -15 : 0, duration: 500 });
   };
 
   return (
     <div className="absolute inset-0 z-0">
-      <div ref={containerRef} id="srp-map" className="w-full h-full" />
+      <div
+        ref={containerRef}
+        id="srp-map"
+        className="w-full h-full"
+      />
 
       {/* Map view controls */}
       <div className="absolute bottom-24 right-3 z-20 flex flex-col gap-2">

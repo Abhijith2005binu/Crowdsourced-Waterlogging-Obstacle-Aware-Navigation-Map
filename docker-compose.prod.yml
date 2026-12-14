@@ -104,10 +104,13 @@ services:
       PORT: "8000"
       ENV: "production"
       WORKERS: "${WORKERS:-2}"
+      FORECAST_MODEL_PATH: /app/ml_models/forecast_model.joblib
+      ML_MODEL_PATH: /app/ml_models/model.onnx
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./uploads:/app/uploads
+      - ./ml_models:/app/ml_models:ro
     depends_on:
       postgis:
         condition: service_healthy

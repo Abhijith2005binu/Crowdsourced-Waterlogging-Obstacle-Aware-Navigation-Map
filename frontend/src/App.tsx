@@ -75,12 +75,14 @@ export default function App() {
     dLat: number;
     dLon: number;
   } | null>(null);
+  const hazardRequestIdRef = useRef(0);
 
   const refreshHazards = useCallback(
     async (lat = mapCenter.lat, lon = mapCenter.lon, rad = radiusM) => {
+      const requestId = ++hazardRequestIdRef.current;
       try {
         const data = await api.nearbyHazards(lat, lon, rad, true);
-        setHazards(data);
+        if (requestId === hazardRequestIdRef.current) setHazards(data);
       } catch (e) {
         console.warn("Failed to fetch nearby hazards", e);
       }
@@ -89,7 +91,13 @@ export default function App() {
   );
 
   useEffect(() => {
-    refreshHazards(mapCenter.lat, mapCenter.lon, radiusM);
+    const timer = window.setTimeout(() => {
+      refreshHazards(mapCenter.lat, mapCenter.lon, radiusM);
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      hazardRequestIdRef.current += 1;
+    };
   }, [mapCenter.lat, mapCenter.lon, radiusM, refreshHazards]);
 
   // Offline queue sync & listener
@@ -159,7 +167,7 @@ export default function App() {
           }
           return prev.map((h) =>
             h.id === alert.cluster_id
-              ? { ...h, status: alert.status, trust: alert.trust, support: (alert as any).support ?? h.support }
+              ? { ...h, status: alert.status, trust: alert.trust, fresh_trust: alert.trust, support: (alert as any).support ?? h.support }
               : h
           );
         }
@@ -173,6 +181,7 @@ export default function App() {
             severity: alert.severity,
             status: alert.status,
             trust: alert.trust,
+            fresh_trust: alert.trust,
             support: (alert as any).support ?? 1,
             updated_at: alert.updated_at,
           },
@@ -495,7 +504,7 @@ export default function App() {
             </div>
 
             <p className="text-xs text-slate-400 mb-3">
-              Trust {Math.round(selectedHazard.trust * 100)}% • {selectedHazard.support} report(s) •{" "}
+              Trust {Math.round(((selectedDetail?.fresh_trust ?? selectedHazard.fresh_trust) ?? selectedHazard.trust) * 100)}% • {selectedHazard.support} report(s) •{" "}
               {selectedHazard.confirmations ?? 0} confirm / {selectedHazard.clear_votes ?? 0} clear
             </p>
 

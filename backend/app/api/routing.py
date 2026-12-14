@@ -7,6 +7,7 @@ from sqlalchemy import select, func
 from app.api.deps import SessionDep
 from app.models.schemas import RoadEdge, HazardCluster
 from app.services.routing import compute_routes, _edge_cost, _severity_weight, _freshness
+from app.services.forecast import forecast_rainfall_mm
 
 router = APIRouter()
 
@@ -20,7 +21,11 @@ async def route(
     dest_lon: float = Query(...),
     penalty_multiplier: float = Query(5.0, ge=0, le=50),
     proactive: bool = Query(False, description="Factor future flood risk into edge weights"),
+    rainfall_mm: float | None = Query(None, ge=0.0, le=200.0, description="Expected rainfall over the forecast horizon"),
 ):
+    rainfall_source = "provided"
+    if rainfall_mm is None:
+        rainfall_mm, rainfall_source = await forecast_rainfall_mm(origin_lat, origin_lon, 3, 16.0)
     fastest, safest = await compute_routes(
         session,
         origin_lon,
@@ -29,12 +34,16 @@ async def route(
         dest_lat,
         A=penalty_multiplier,
         proactive=proactive,
+        rainfall_mm=rainfall_mm,
     )
     return {
         "fastest": fastest,
         "safest": safest,
         "penalty_multiplier": penalty_multiplier,
         "proactive": proactive,
+        "proactive_applied": bool(safest.get("proactive_applied", proactive and safest.get("proactive", False))),
+        "rainfall_mm": rainfall_mm,
+        "rainfall_source": rainfall_source,
     }
 
 

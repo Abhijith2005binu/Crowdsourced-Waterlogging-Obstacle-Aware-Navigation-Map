@@ -100,7 +100,7 @@ export default function NearbyPanel({
                     {h.status || "UNVERIFIED"}
                   </span>
                   <span className="text-[10px] text-slate-400 font-mono">
-                    {Math.round(h.trust * 100)}%
+                    {Math.round((h.fresh_trust ?? h.trust) * 100)}%
                   </span>
                   {h.distance_m !== undefined && (
                     <span className="ml-auto text-[10px] text-cyan-400 font-mono">

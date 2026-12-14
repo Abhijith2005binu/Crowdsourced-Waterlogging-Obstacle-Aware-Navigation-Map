@@ -71,6 +71,7 @@ class RoadEdge(Base):
     base_cost = Column(Float, default=1.0, nullable=False)
     elevation_m = Column(Float, default=0.0, nullable=False)
     hazard_factor = Column(Float, default=0.0, nullable=False)
+    one_way = Column(Boolean, default=False, nullable=False)
 
     reports = relationship("Report", back_populates="edge", cascade="all, delete-orphan")
     clusters = relationship("HazardCluster", back_populates="edge", cascade="all, delete-orphan")

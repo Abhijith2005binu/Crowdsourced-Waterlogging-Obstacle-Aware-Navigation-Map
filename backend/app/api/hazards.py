@@ -11,7 +11,7 @@ from sqlalchemy import cast, func, select
 from app.api.deps import SessionDep
 from app.models.schemas import HazardAuditLog, HazardCluster, Report, User
 from app.services.privacy import coarsen_coordinates
-from app.services.trust_engine import compute_trust, decay_trust, lifecycle_status, should_resolve
+from app.services.trust_engine import W_PEER, decay_trust, lifecycle_status, should_resolve
 
 router = APIRouter()
 
@@ -97,6 +97,14 @@ async def hazard_detail(cluster_id: int, session: SessionDep):
         raise HTTPException(404, "Hazard cluster not found")
 
     c = row.HazardCluster
+    updated_at = c.updated_at
+    if updated_at and updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    age_hours = (
+        max(0.0, (datetime.now(timezone.utc) - updated_at).total_seconds() / 3600.0)
+        if updated_at else 0.0
+    )
+    fresh_trust = decay_trust(c.trust, age_hours) if age_hours > 0 else c.trust
     # Recent reports near this cluster (same obstacle_type & edge_id or within 60m)
     pt = cast(func.ST_SetSRID(func.ST_MakePoint(float(row.lon), float(row.lat)), 4326), Geography)
     rep_res = await session.execute(
@@ -127,6 +135,7 @@ async def hazard_detail(cluster_id: int, session: SessionDep):
         "severity": c.severity,
         "status": c.status,
         "trust": round(c.trust, 3),
+        "fresh_trust": round(fresh_trust, 3),
         "support": c.support,
         "confirmations": c.confirmations,
         "clear_votes": c.clear_votes,
@@ -175,19 +184,16 @@ async def vote_hazard(
     lon = float(row.lon)
 
     if payload.vote == "confirm":
+        previous_net_confirms = min(3, max(0, c.confirmations - c.clear_votes))
         c.confirmations += 1
         c.updated_at = datetime.now(timezone.utc)
         c.expires_at = c.updated_at + timedelta(hours=2)
-        D = min(1.0, c.support / 5.0)
-        P = min(1.0, c.confirmations / 3.0)
-        # Preserve strong prior image/geo evidence while boosting peer signal
-        recomputed = compute_trust(
-            image_conf=max(0.6, c.trust),
-            geo_time=0.85,
-            duplicate_support=D,
-            peer_confirm=P,
-        )
-        c.trust = max(c.trust, recomputed)
+        current_net_confirms = min(3, max(0, c.confirmations - c.clear_votes))
+        # Add only the newly earned peer-confirmation weight. Reusing the stored
+        # total trust as an image score can otherwise lower the recomputed value
+        # and discard a valid confirmation.
+        peer_gain = W_PEER * (current_net_confirms - previous_net_confirms) / 3.0
+        c.trust = min(1.0, c.trust + peer_gain)
         c.status = lifecycle_status(c.trust)
     else:
         c.clear_votes += 1

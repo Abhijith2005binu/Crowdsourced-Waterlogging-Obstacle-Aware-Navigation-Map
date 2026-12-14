@@ -13,6 +13,8 @@ Returns two routes:
 import heapq
 import json
 import math
+import httpx
+import os
 from datetime import datetime, timezone
 from typing import Dict, List, Tuple
 
@@ -21,6 +23,7 @@ from sqlalchemy import select, func
 from geoalchemy2.functions import ST_Distance
 
 from app.models.schemas import RoadEdge, HazardCluster
+from app.services.forecast import load_forecast_model, predict_risk_scores
 
 
 def _severity_weight(severity: str) -> float:
@@ -58,7 +61,27 @@ def _haversine_m(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     return 2 * R * math.asin(math.sqrt(a))
 
 
-def _edge_cost(edge, clusters, A: float, geoms_by_id: Dict | None = None, proactive: bool = False) -> float:
+def _point_to_route_distance_m(lon: float, lat: float, path: List[List[float]]) -> float:
+    """Minimum local-meter distance from a report point to any route segment."""
+    if len(path) < 2:
+        return min((_haversine_m(lon, lat, p[0], p[1]) for p in path), default=float("inf"))
+    cos_lat = max(0.01, math.cos(math.radians(lat)))
+    px, py = lon * 111320.0 * cos_lat, lat * 111320.0
+    best = float("inf")
+    for a, b in zip(path, path[1:]):
+        ax, ay = a[0] * 111320.0 * cos_lat, a[1] * 111320.0
+        bx, by = b[0] * 111320.0 * cos_lat, b[1] * 111320.0
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom)) if denom else 0.0
+        best = min(best, math.hypot(px - (ax + t * dx), py - (ay + t * dy)))
+    return best
+
+
+def _edge_cost(
+    edge, clusters, A: float, geoms_by_id: Dict | None = None,
+    proactive: bool = False, future_risk: float | None = None,
+) -> float:
     if geoms_by_id is None:
         geoms_by_id = {}
     base = edge.length_m * edge.base_cost
@@ -72,10 +95,7 @@ def _edge_cost(edge, clusters, A: float, geoms_by_id: Dict | None = None, proact
             clat = getattr(c, "_lat", None)
             clon = getattr(c, "_lon", None)
             if clat is not None and clon is not None:
-                # Approximate distance from cluster to any point on the edge
-                min_dist = min(
-                    _haversine_m(clon, clat, p[0], p[1]) for p in edge_coords
-                )
+                min_dist = _point_to_route_distance_m(clon, clat, edge_coords)
                 near_edge = min_dist <= 100.0
         if (on_edge or near_edge) and c.status in ("PROVISIONAL", "TRUSTED"):
             sev = _severity_weight(c.severity)
@@ -90,6 +110,8 @@ def _edge_cost(edge, clusters, A: float, geoms_by_id: Dict | None = None, proact
         hf = getattr(edge, "hazard_factor", 0.0) or 0.0
         if hf > 0:
             penalty_sum += A * 0.4 * hf
+        if future_risk is not None:
+            penalty_sum += A * 2.0 * max(0.0, min(1.0, future_risk))
     return base * (1.0 + penalty_sum)
 
 
@@ -110,9 +132,7 @@ def _is_cluster_near_edge(
     clon = getattr(c, "_lon", None)
     if clat is None or clon is None:
         return False
-    min_dist = min(
-        _haversine_m(clon, clat, p[0], p[1]) for p in edge_coords
-    )
+    min_dist = _point_to_route_distance_m(clon, clat, edge_coords)
     return min_dist <= 100.0
 
 
@@ -131,7 +151,8 @@ def _build_vertex_graph(
         u = _node_key(coords[0][0], coords[0][1])
         v = _node_key(coords[-1][0], coords[-1][1])
         adj.setdefault(u, []).append((v, e.id))
-        adj.setdefault(v, []).append((u, e.id))
+        if not getattr(e, "one_way", False):
+            adj.setdefault(v, []).append((u, e.id))
 
     return adj, edge_by_id
 
@@ -303,6 +324,287 @@ def _synthetic_corridor_fallback(
     return fastest, safest
 
 
+def _decode_google_polyline(encoded: str) -> List[List[float]]:
+    """Decode Google's encoded polyline into [longitude, latitude] pairs."""
+    points: List[List[float]] = []
+    lat = lon = index = 0
+    while index < len(encoded):
+        values = []
+        for _ in range(2):
+            result = shift = 0
+            while True:
+                byte = ord(encoded[index]) - 63
+                index += 1
+                result |= (byte & 0x1F) << shift
+                shift += 5
+                if byte < 0x20:
+                    break
+            values.append(~(result >> 1) if result & 1 else result >> 1)
+        lat += values[0]
+        lon += values[1]
+        points.append([lon / 1e5, lat / 1e5])
+    return points
+
+
+async def _google_routes_fallback(
+    origin_lon: float,
+    origin_lat: float,
+    dest_lon: float,
+    dest_lat: float,
+    clusters: list[HazardCluster],
+    A: float,
+    proactive: bool = False,
+    roads_by_id: Dict[int, RoadEdge] | None = None,
+    geoms_by_id: Dict[int, List[Tuple[float, float]]] | None = None,
+    rainfall_mm: float = 16.0,
+):
+    """Fetch a road-following route from Google Routes API when configured."""
+    api_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+    if not api_key:
+        return None
+    body = {
+        "origin": {"location": {"latLng": {"latitude": origin_lat, "longitude": origin_lon}}},
+        "destination": {"location": {"latLng": {"latitude": dest_lat, "longitude": dest_lon}}},
+        "travelMode": "DRIVE",
+        "routingPreference": "TRAFFIC_UNAWARE",
+        "computeAlternativeRoutes": True,
+        "polylineQuality": "HIGH_QUALITY",
+        "polylineEncoding": "ENCODED_POLYLINE",
+    }
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(
+            "https://routes.googleapis.com/directions/v2:computeRoutes",
+            json=body,
+            headers={
+                "X-Goog-Api-Key": api_key,
+                "X-Goog-FieldMask": (
+                    "routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline,"
+                    "routes.legs.steps.navigationInstruction.instructions"
+                ),
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+    routes = payload.get("routes", [])
+    if not routes:
+        raise ValueError("Google Routes API returned no routes")
+
+    def result_for(route):
+        path = _decode_google_polyline(route["polyline"]["encodedPolyline"])
+        dist = float(route["distanceMeters"])
+        duration = float(route.get("duration", "0s").rstrip("s"))
+        steps = [
+            step.get("navigationInstruction", {}).get("instructions", "Continue")
+            for leg in route.get("legs", []) for step in leg.get("steps", [])
+        ]
+        return {
+            "path": path,
+            "distance_m": round(dist, 1),
+            "cost_m": round(dist, 1),
+            "eta_min": round(max(1.0, duration / 60), 1),
+            "edge_count": len(path) - 1,
+            "hazard_free": True,
+            "steps": steps[:12] or ["Follow the road to your destination"],
+        }
+
+    results = [result_for(route) for route in routes]
+
+    def route_forecast_cost(result):
+        """Score Google geometry directly so forecasting doesn't require OSM edge IDs."""
+        path = result["path"]
+        if len(path) < 2:
+            return 0.0, None
+
+        # Reduce high-quality Google polylines to roughly 100 m samples.
+        points = [path[0]]
+        since_sample = 0.0
+        previous = path[0]
+        for point in path[1:]:
+            since_sample += _haversine_m(previous[0], previous[1], point[0], point[1])
+            if since_sample >= 100.0:
+                points.append(point)
+                since_sample = 0.0
+            previous = point
+        if points[-1] != path[-1]:
+            points.append(path[-1])
+
+        hour = (datetime.now(timezone.utc).hour + 3) % 24
+        rows = []
+        lengths = []
+        edge_centers = []
+        for edge_id, edge in (roads_by_id or {}).items():
+            coords = (geoms_by_id or {}).get(edge_id, [])
+            if coords and str(edge.osm_way_id).startswith("osm_"):
+                edge_centers.append((coords[len(coords) // 2], float(edge.elevation_m or 45.0)))
+
+        for start, end in zip(points, points[1:]):
+            segment_m = max(1.0, _haversine_m(start[0], start[1], end[0], end[1]))
+            mid_lon = (start[0] + end[0]) / 2.0
+            mid_lat = (start[1] + end[1]) / 2.0
+            cluster_count = sum(
+                1 for cluster in clusters
+                if _haversine_m(mid_lon, mid_lat, cluster._lon, cluster._lat) <= 150.0
+            )
+            elevation = 45.0
+            if edge_centers:
+                nearest_center, nearest_elevation = min(
+                    edge_centers,
+                    key=lambda item: _haversine_m(mid_lon, mid_lat, item[0][0], item[0][1]),
+                )
+                if _haversine_m(mid_lon, mid_lat, nearest_center[0], nearest_center[1]) <= 150.0:
+                    elevation = nearest_elevation
+            rows.append((float(cluster_count), elevation, hour, rainfall_mm))
+            lengths.append(segment_m)
+
+        if not rows:
+            return 0.0, None
+        probabilities = predict_risk_scores(rows)
+        route_distance = sum(lengths)
+        average_probability = sum(p * length for p, length in zip(probabilities, lengths)) / max(1.0, route_distance)
+        penalty = sum(
+            A * 2.0 * probability * (length / 250.0)
+            for probability, length in zip(probabilities, lengths)
+        )
+        return penalty, round(max(0.0, min(1.0, average_probability)), 3)
+
+    def hazard_cost(result):
+        cost = 0.0
+        reported_hazard_cost = 0.0
+        matched = []
+        critical = []
+        forecast_used = False
+        for cluster in clusters:
+            distance = _point_to_route_distance_m(cluster._lon, cluster._lat, result["path"])
+            if distance <= 75:
+                matched.append(cluster)
+                proximity = 1.0 - distance / 75.0
+                penalty = A * _severity_weight(cluster.severity) * cluster.trust * _freshness(cluster.updated_at) * proximity
+                cost += penalty
+                reported_hazard_cost += penalty
+                if (
+                    cluster.status == "TRUSTED"
+                    and cluster.trust >= 0.7
+                    and cluster.severity.lower().replace("_", "-") in {
+                        "impassable", "roadblock", "landslide", "knee-deep", "vehicle-deep"
+                    }
+                ):
+                    critical.append(cluster)
+        forecast_probability = None
+        if proactive:
+            forecast_penalty, forecast_probability = route_forecast_cost(result)
+            if forecast_probability is not None:
+                cost += forecast_penalty
+                forecast_used = True
+        result["hazards_on_route"] = [
+            {"cluster_id": c.id, "edge_id": c.edge_id, "severity": c.severity,
+             "status": c.status, "trust": round(c.trust, 3)} for c in matched
+        ]
+        result["hazard_free"] = not matched
+        result["critical_hazards"] = [c.id for c in critical]
+        result["proactive_applied"] = forecast_used
+        result["forecast_risk_probability"] = forecast_probability
+        return cost, critical, forecast_used, forecast_probability, reported_hazard_cost
+
+    fastest = min(results, key=lambda item: item["eta_min"])
+    ranked = [(hazard_cost(item), item) for item in results]
+    clear_of_critical = [item for item in ranked if not item[0][1]]
+    if clear_of_critical:
+        safest_cost, safest = min(clear_of_critical, key=lambda item: (item[0][0], item[1]["eta_min"]))
+    else:
+        safest_cost, safest = min(ranked, key=lambda item: (item[0][0], item[1]["eta_min"]))
+    safest = {
+        **safest,
+        "detour_overhead_pct": round(max(0.0, (safest["distance_m"] - fastest["distance_m"]) / max(1.0, fastest["distance_m"]) * 100), 1),
+        "avoided_hazards": [h for h in fastest.get("hazards_on_route", [])
+                            if h["cluster_id"] not in {x["cluster_id"] for x in safest.get("hazards_on_route", [])}],
+        "risk_cost": round(safest_cost[0], 3),
+        "source": "Google Routes",
+        "proactive": proactive,
+        "proactive_applied": safest_cost[2],
+        "forecast_risk_probability": safest_cost[3],
+        "forecast_basis": (
+            "trained_model" if load_forecast_model() else "fallback_formula"
+        ) if safest_cost[2] else None,
+    }
+    fastest["source"] = "Google Routes"
+    if safest_cost[1]:
+        safest["warning"] = "Every available route passes near a trusted high-severity hazard; the lowest combined-risk option is shown."
+    elif safest_cost[4] > 0:
+        safest["warning"] = "No route avoids all reported hazards; this route balances reported hazards with forecast risk."
+    if proactive and len(results) == 1:
+        safest["warning"] = (safest.get("warning", "") + " " if safest.get("warning") else "") + "Google returned only one route, so forecast risk was scored but no alternative was available."
+    safest["alternatives_considered"] = len(results)
+    return fastest, safest
+
+
+async def _road_route_fallback(
+    origin_lon: float,
+    origin_lat: float,
+    dest_lon: float,
+    dest_lat: float,
+    clusters: list[HazardCluster],
+    A: float,
+    proactive: bool = False,
+    rainfall_mm: float = 16.0,
+):
+    """Use Google Routes, then OSRM, when the local graph cannot cover the trip."""
+    try:
+        google_routes = await _google_routes_fallback(
+            origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
+            proactive=proactive,
+            rainfall_mm=rainfall_mm,
+        )
+        if google_routes:
+            fastest, safest = google_routes
+            safest.setdefault("detour_overhead_pct", 0.0)
+            safest.setdefault("avoided_hazards", [])
+            return fastest, safest
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+        pass
+    url = (
+        "https://router.project-osrm.org/route/v1/driving/"
+        f"{origin_lon},{origin_lat};{dest_lon},{dest_lat}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(
+                url, params={"overview": "full", "geometries": "geojson", "steps": "true"}
+            )
+            response.raise_for_status()
+            data = response.json()
+        route = data["routes"][0]
+        path = [[float(lon), float(lat)] for lon, lat in route["geometry"]["coordinates"]]
+        if len(path) < 2:
+            raise ValueError("Router returned no usable road geometry")
+        dist = float(route["distance"])
+        duration = float(route["duration"])
+        steps = [
+            step.get("name") or step.get("maneuver", {}).get("type", "Continue")
+            for leg in route.get("legs", []) for step in leg.get("steps", [])
+        ]
+        fastest = {
+            "path": path,
+            "distance_m": round(dist, 1),
+            "cost_m": round(dist, 1),
+            "eta_min": round(max(1.0, duration / 60), 1),
+            "edge_count": len(path) - 1,
+            "hazard_free": True,
+            "steps": steps[:12] or ["Follow the road to your destination"],
+        }
+        # The local hazard-aware graph is unavailable for this area. Keep the
+        # network-snapped geometry and disclose that hazard avoidance is limited.
+        return fastest, {
+            **fastest,
+            "warning": "Road route provided; local hazard-aware routing data is unavailable here.",
+            "detour_overhead_pct": 0.0,
+            "avoided_hazards": [],
+        }
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+        return _synthetic_corridor_fallback(
+            origin_lon, origin_lat, dest_lon, dest_lat, clusters, A
+        )
+
+
 async def compute_routes(
     session: AsyncSession,
     origin_lon: float,
@@ -311,6 +613,7 @@ async def compute_routes(
     dest_lat: float,
     A: float = 5.0,
     proactive: bool = False,
+    rainfall_mm: float = 16.0,
 ):
     """Return (fastest_route, safest_route) dicts."""
     result = await session.execute(
@@ -341,29 +644,61 @@ async def compute_routes(
         c._lon = float(row.clon)
         clusters.append(c)
 
+    # The seeded local network is coarse; when Google is configured, use its
+    # mapped road geometry consistently and rank available alternatives against
+    # nearby live hazards.
+    if os.getenv("GOOGLE_MAPS_API_KEY", "").strip():
+        try:
+            google_routes = await _google_routes_fallback(
+                origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
+                proactive=proactive,
+                roads_by_id={e.id: e for e in edges}, geoms_by_id=geoms_by_id,
+                rainfall_mm=rainfall_mm,
+            )
+            if google_routes:
+                return google_routes
+        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+            pass
+
     if not edges:
-        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
 
     adj, edge_by_id = _build_vertex_graph(edges, geoms_by_id)
     nodes = list(adj.keys())
     start_node, start_snap_m = _nearest_node(nodes, origin_lon, origin_lat)
     goal_node, goal_snap_m = _nearest_node(nodes, dest_lon, dest_lat)
 
-    # If origin or destination is > 2.5 km away from seeded OSM road graph, use corridor fallback
-    if start_node is None or goal_node is None or start_snap_m > 2500 or goal_snap_m > 2500:
-        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+    # Beyond a short approach distance, the local graph is not representative;
+    # request complete road-following geometry instead of drawing a corridor.
+    if start_node is None or goal_node is None or start_snap_m > 150 or goal_snap_m > 150:
+        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
 
     fastest_eids, fastest_nodes, fastest_cost = _dijkstra_nodes(
         adj, edge_by_id, start_node, goal_node,
         lambda e: e.length_m * e.base_cost,
     )
+    future_risks = {}
+    if proactive:
+        counts: Dict[int, int] = {}
+        for c in clusters:
+            if c.edge_id is not None:
+                counts[c.edge_id] = counts.get(c.edge_id, 0) + 1
+        forecast_hour = (datetime.now(timezone.utc).hour + 3) % 24
+        predicted = predict_risk_scores([
+            (counts.get(e.id, 0), float(e.elevation_m or 45.0), forecast_hour, rainfall_mm)
+            for e in edges
+        ])
+        future_risks = {e.id: p for e, p in zip(edges, predicted)}
     safest_eids, safest_nodes, safest_weighted_cost = _dijkstra_nodes(
         adj, edge_by_id, start_node, goal_node,
-        lambda e: _edge_cost(e, clusters, A, geoms_by_id, proactive=proactive),
+        lambda e: _edge_cost(
+            e, clusters, A, geoms_by_id, proactive=proactive,
+            future_risk=future_risks.get(e.id),
+        ),
     )
 
     if not fastest_nodes and not safest_nodes:
-        return _synthetic_corridor_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A)
+        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
 
     def _physical_dist(eids: List[int]) -> float:
         return round(sum(edge_by_id[eid].length_m for eid in eids if eid in edge_by_id), 1)
@@ -392,6 +727,18 @@ async def compute_routes(
 
     fastest_dist_m = _physical_dist(fastest_eids)
     safest_dist_m = _physical_dist(safest_eids)
+
+    def _route_forecast_probability(edge_ids: List[int]) -> float | None:
+        if not proactive or not edge_ids:
+            return None
+        total_m = sum(edge_by_id[eid].length_m for eid in edge_ids if eid in edge_by_id)
+        if total_m <= 0:
+            return None
+        risk_total = sum(
+            future_risks.get(eid, 0.0) * edge_by_id[eid].length_m
+            for eid in edge_ids if eid in edge_by_id
+        )
+        return round(max(0.0, min(1.0, risk_total / total_m)), 3)
 
     # Identify active hazards on the fastest path that the safest path successfully avoided
     safest_set = set(safest_eids)
@@ -441,6 +788,7 @@ async def compute_routes(
         "edge_count": len(fastest_eids),
         "hazard_free": len(hazards_on_fastest) == 0,
         "hazards_on_route": hazards_on_fastest,
+        "forecast_risk_probability": _route_forecast_probability(fastest_eids),
         "steps": _turn_steps(fastest_eids),
     }
     safest = {
@@ -453,6 +801,9 @@ async def compute_routes(
         "detour_overhead_pct": round(detour_pct, 1),
         "avoided_hazards": avoided,
         "proactive": proactive,
+        "proactive_applied": proactive,
+        "forecast_basis": ("trained_model" if load_forecast_model() else "fallback_formula") if proactive else None,
+        "forecast_risk_probability": _route_forecast_probability(safest_eids),
         "steps": _turn_steps(safest_eids),
     }
 

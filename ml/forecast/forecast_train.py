@@ -10,6 +10,7 @@ Saves a joblib model for inference.
 """
 
 import argparse
+import csv
 import os
 import numpy as np
 import joblib
@@ -22,7 +23,7 @@ except Exception:
 
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import average_precision_score, recall_score, roc_auc_score
 
 
 def build_synthetic_dataset(n_samples: int = 2000, seed: int = 42):
@@ -53,13 +54,63 @@ def build_synthetic_dataset(n_samples: int = 2000, seed: int = 42):
     return X, label
 
 
+def load_labeled_csv(path: str):
+    """Load observed segment outcomes; label=1 means hazardous in the horizon."""
+    required = {"cluster_freq", "elevation", "hour", "rainfall_mm", "label"}
+    samples = []
+    with open(path, newline="", encoding="utf-8-sig") as source:
+        reader = csv.DictReader(source)
+        missing = required - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Training CSV is missing columns: {', '.join(sorted(missing))}")
+        for line, record in enumerate(reader, start=2):
+            try:
+                hour = int(record["hour"]) % 24
+                features = [
+                    float(record["cluster_freq"]),
+                    float(record["elevation"]),
+                    np.sin(2 * np.pi * hour / 24),
+                    np.cos(2 * np.pi * hour / 24),
+                    float(record["rainfall_mm"]),
+                ]
+                label = int(record["label"])
+                if label not in (0, 1):
+                    raise ValueError("label must be 0 or 1")
+                samples.append((record.get("observed_at", ""), features, label))
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid training row at CSV line {line}: {exc}") from exc
+    if len(samples) < 100 or len({sample[2] for sample in samples}) < 2:
+        raise ValueError("Need at least 100 labeled examples and at least two examples per class")
+    chronological = all(sample[0] for sample in samples)
+    if chronological:
+        samples.sort(key=lambda sample: sample[0])
+    features = np.asarray([sample[1] for sample in samples], dtype=float)
+    labels = np.asarray([sample[2] for sample in samples], dtype=int)
+    return features, labels, chronological
+
+
 def train(data_path: str | None = None, use_xgb: bool = True,
+          synthetic: bool = False,
           out_path: str = "forecast_model.joblib", test_size: float = 0.2):
-    if data_path and os.path.exists(data_path):
-        # Real DB-backed loader would go here (join hazard_clusters + road_edges + rainfall)
-        raise NotImplementedError("DB-backed loader not implemented; use synthetic mode")
-    X, y = build_synthetic_dataset()
-    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=test_size, random_state=42, stratify=y)
+    if data_path:
+        if not os.path.exists(data_path):
+            raise FileNotFoundError(data_path)
+        X, y, chronological = load_labeled_csv(data_path)
+    elif synthetic:
+        X, y = build_synthetic_dataset()
+        chronological = False
+        print("WARNING: training on synthetic demo data; do not deploy this model.")
+    else:
+        raise ValueError("Provide --data-path with observed labeled data (or --synthetic for a demo only).")
+    if data_path and chronological:
+        split_at = max(1, min(len(y) - 1, int(len(y) * (1 - test_size))))
+        Xtr, Xte, ytr, yte = X[:split_at], X[split_at:], y[:split_at], y[split_at:]
+        if len(set(ytr)) < 2 or len(set(yte)) < 2:
+            raise ValueError("Chronological holdout must contain both labels; add more dated observations")
+    else:
+        if data_path:
+            print("WARNING: observed_at is missing; using random stratified holdout. Prefer chronological data.")
+        Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=test_size, random_state=42, stratify=y)
 
     if use_xgb and HAS_XGB:
         clf = XGBClassifier(n_estimators=100, max_depth=4, learning_rate=0.1,
@@ -72,8 +123,16 @@ def train(data_path: str | None = None, use_xgb: bool = True,
         auc = roc_auc_score(yte, clf.predict_proba(Xte)[:, 1])
     else:
         auc = float((clf.predict(Xte) == yte).mean())
-    print(f"Forecast model trained. ROC-AUC={auc:.4f} (xgb={use_xgb and HAS_XGB})")
+    probs = clf.predict_proba(Xte)[:, 1] if hasattr(clf, "predict_proba") else clf.predict(Xte)
+    recall = recall_score(yte, probs >= 0.5, zero_division=0)
+    pr_auc = average_precision_score(yte, probs)
+    print(
+        f"Forecast model trained. ROC-AUC={auc:.4f} "
+        f"PR-AUC={pr_auc:.4f} Recall@0.5={recall:.4f} "
+        f"(xgb={use_xgb and HAS_XGB})"
+    )
 
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     joblib.dump(clf, out_path)
     print(f"Saved forecast model to {out_path}")
     return clf
@@ -81,8 +140,10 @@ def train(data_path: str | None = None, use_xgb: bool = True,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data-path", default=None)
+    parser.add_argument("--data-path", default=None, help="CSV with cluster_freq,elevation,hour,rainfall_mm,label")
+    parser.add_argument("--synthetic", action="store_true", help="Use synthetic demo data; not suitable for deployment")
     parser.add_argument("--no-xgb", action="store_true")
     parser.add_argument("--out-path", default="forecast_model.joblib")
     args = parser.parse_args()
-    train(data_path=args.data_path, use_xgb=not args.no_xgb, out_path=args.out_path)
+    train(data_path=args.data_path, use_xgb=not args.no_xgb,
+          synthetic=args.synthetic, out_path=args.out_path)

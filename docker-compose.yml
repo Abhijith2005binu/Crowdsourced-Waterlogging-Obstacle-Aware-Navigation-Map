@@ -49,12 +49,15 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://srp:srp_password@postgis:5432/srp
       REDIS_URL: redis://redis:6379/0
-      SEED_OSM: "true"
+      SEED_OSM: "false"
       SEED_DIST_M: "800"
+      FORECAST_MODEL_PATH: /app/ml_models/forecast_model.joblib
+      ML_MODEL_PATH: /app/ml_models/model.onnx
     ports:
       - "8000:8000"
     volumes:
       - ./uploads:/app/uploads
+      - ./ml_models:/app/ml_models:ro
     depends_on:
       postgis:
         condition: service_healthy

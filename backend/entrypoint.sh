@@ -15,8 +15,15 @@ echo "[entrypoint] Running Alembic migrations..."
 alembic upgrade head
 
 if [ "${SEED_OSM:-false}" = "true" ]; then
-  echo "[entrypoint] Seeding OSM road network..."
-  python seed_osm.py --synthetic --dist-m "${SEED_DIST_M:-800}" || true
+  if [ -n "${OSM_PLACE:-}" ]; then
+    echo "[entrypoint] Importing OpenStreetMap roads..."
+    python seed_osm.py --place "${OSM_PLACE}" --dist-m "${SEED_DIST_M:-1200}"
+  elif [ "${SEED_SYNTHETIC:-false}" = "true" ]; then
+    echo "[entrypoint] Seeding demo-only synthetic road network..."
+    python seed_osm.py --synthetic --dist-m "${SEED_DIST_M:-800}"
+  else
+    echo "[entrypoint] Road seeding disabled: set OSM_PLACE or SEED_SYNTHETIC=true to seed explicitly."
+  fi
 fi
 
 echo "[entrypoint] Starting FastAPI..."

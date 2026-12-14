@@ -356,6 +356,13 @@ export type RouteResult = {
   hazards_on_route?: Array<any>;
   warning?: string;
   hazard_free?: boolean;
+  source?: string;
+  risk_cost?: number;
+  proactive?: boolean;
+  proactive_applied?: boolean;
+  forecast_basis?: "trained_model" | "fallback_formula" | null;
+  forecast_risk_probability?: number | null;
+  alternatives_considered?: number;
   steps?: string[];
 };
 
@@ -364,6 +371,9 @@ export type RouteResponse = {
   safest: RouteResult;
   penalty_multiplier: number;
   proactive?: boolean;
+  proactive_applied?: boolean;
+  rainfall_mm?: number;
+  rainfall_source?: string;
 };
 
 // Export auth helpers for use in components

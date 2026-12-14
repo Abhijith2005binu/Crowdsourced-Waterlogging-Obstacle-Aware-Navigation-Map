@@ -40,6 +40,26 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 See [PRODUCTION.md](./PRODUCTION.md) for detailed deployment instructions.
 
+### Load road data and train future risk
+
+After the stack starts, load real OSM road geometry for the supported areas:
+
+```bash
+docker exec srp_backend python seed_osm.py --place "New Delhi, India" --place "Kollam, Kerala, India" --dist-m 1200
+```
+
+This import is repeatable, preserves users and reports, replaces synthetic road
+rows, and keeps one-way street direction. Google Routes continues to provide
+route geometry; the local OSM graph supplies segment-level hazard and forecast
+costs. OSM imports are explicit so normal backend restarts do not make network
+requests or alter road data.
+
+The future-risk model needs observed outcomes; synthetic demo data is not
+appropriate for production training. See
+[ml/forecast/README.md](./ml/forecast/README.md) for the labeled CSV format,
+training command, and holdout evaluation guidance. The backend automatically
+loads a model saved as `ml_models/forecast_model.joblib`.
+
 ## 📋 Features
 
 | Stage | Feature | Status |

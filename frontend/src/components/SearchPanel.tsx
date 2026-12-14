@@ -141,28 +141,6 @@ export default function SearchPanel({
           <div className="flex items-center gap-2 text-xs font-semibold text-cyan-400">
             <Search className="w-4 h-4" /> Route Planner
           </div>
-          <div className="flex gap-1.5 text-[10px]">
-            <button
-              type="button"
-              onClick={() => {
-                onOriginChange("8.91100, 76.62850");
-                onDestChange("8.91750, 76.63550");
-              }}
-              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
-            >
-              Kollam Demo
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onOriginChange("28.61050, 77.20550");
-                onDestChange("28.61750, 77.21250");
-              }}
-              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
-            >
-              Delhi Demo
-            </button>
-          </div>
         </div>
 
         <div className="space-y-2">
@@ -249,6 +227,11 @@ export default function SearchPanel({
                   {fastest?.eta_min ? `~${fastest.eta_min} min` : ""}{" "}
                   {fastest?.hazard_free === false ? "• ⚠ crosses hazard" : ""}
                 </div>
+                {routeResult.proactive && fastest?.forecast_risk_probability != null && (
+                  <div className="text-[10px] text-amber-300 mt-0.5">
+                    3h forecast risk {Math.round(fastest.forecast_risk_probability * 100)}%
+                  </div>
+                )}
               </div>
 
               <div className="bg-slate-800/90 p-2.5 rounded-lg border border-cyan-500/40">
@@ -262,6 +245,23 @@ export default function SearchPanel({
                   {safest?.eta_min ? `~${safest.eta_min} min • ` : ""}
                   +{safest?.detour_overhead_pct ?? 0}% detour
                 </div>
+                {routeResult.proactive && (
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {safest?.proactive_applied
+                      ? safest.forecast_basis === "trained_model"
+                        ? "Future risk model applied"
+                        : "Estimated future risk applied"
+                      : "Future risk unavailable for this route"}
+                  </div>
+                )}
+                {routeResult.proactive && safest?.forecast_risk_probability != null && (
+                  <div className="text-[10px] text-cyan-200 mt-0.5">
+                    3h route risk {Math.round(safest.forecast_risk_probability * 100)}%
+                    {safest.alternatives_considered && safest.alternatives_considered > 1
+                      ? ` • ${safest.alternatives_considered} options checked`
+                      : ""}
+                  </div>
+                )}
                 {!!safest?.avoided_hazards?.length && (
                   <div className="text-[10px] text-emerald-400 mt-0.5">
                     Avoided {safest.avoided_hazards.length} hazard(s)
