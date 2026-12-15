@@ -51,7 +51,7 @@ async def future_predictions(
         "avg_elevation_m": round(avg_elev, 1),
         "future_risk_probability": round(risk, 3),
         "cluster_count": count,
-        "basis": "forecast_joblib" if load_forecast_model() else "spatiotemporal_risk_model",
+        "basis": "trained_model" if load_forecast_model() else "fallback_formula",
     }
 
 

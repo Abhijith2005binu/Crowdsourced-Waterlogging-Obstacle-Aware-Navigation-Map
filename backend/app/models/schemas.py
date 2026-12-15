@@ -20,6 +20,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import declarative_base, relationship
@@ -130,3 +131,16 @@ class HazardAuditLog(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     cluster = relationship("HazardCluster", back_populates="audit_logs")
+
+
+class HazardVote(Base):
+    """One peer decision per voter and hazard, preventing repeat-vote inflation."""
+
+    __tablename__ = "hazard_votes"
+    __table_args__ = (UniqueConstraint("cluster_id", "voter_key", name="uq_hazard_vote_voter"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    cluster_id = Column(Integer, ForeignKey("hazard_clusters.id", ondelete="CASCADE"), nullable=False, index=True)
+    voter_key = Column(String(64), nullable=False)
+    vote = Column(String(16), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

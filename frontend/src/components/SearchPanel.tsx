@@ -288,7 +288,7 @@ export default function SearchPanel({
                 }`}
               >
                 <Navigation className="w-3.5 h-3.5" />
-                {driving ? "Stop 3D Navigation" : "Start 3D Drive"}
+                {driving ? "Stop Navigation" : "Start GPS Navigation"}
               </button>
 
               {!!safest?.steps?.length && (

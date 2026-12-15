@@ -11,6 +11,8 @@ export default function ForecastToggle({
   showHeatmap,
   onToggleHeatmap,
   risk,
+  riskBasis,
+  rainfallSource,
   onRun,
 }: {
   className?: string;
@@ -21,6 +23,8 @@ export default function ForecastToggle({
   showHeatmap: boolean;
   onToggleHeatmap: () => void;
   risk: number | null;
+  riskBasis?: string | null;
+  rainfallSource?: string | null;
   onRun: () => void | Promise<void>;
 }) {
   return (
@@ -62,9 +66,9 @@ export default function ForecastToggle({
         {risk !== null && (
           <span
             className="font-mono text-cyan-300 font-semibold"
-            title="Area-level forecast near the current map center, not the risk score for a selected route."
+            title={`Area-level forecast near the map center; ${riskBasis === "trained_model" ? "trained model" : "estimated formula"}; rainfall: ${rainfallSource || "unknown"}. This is not the selected route's risk score.`}
           >
-            Area {Math.round(risk * 100)}% (+3h)
+            Area {Math.round(risk * 100)}% (+3h) {riskBasis === "trained_model" ? "ML" : "Estimate"}
           </span>
         )}
       </div>

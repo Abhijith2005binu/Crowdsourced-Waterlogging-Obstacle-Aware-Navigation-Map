@@ -12,7 +12,6 @@
 #   grafana    - dashboards
 #   nginx      - reverse proxy with SSL termination (port 80 -> 443 redirect)
 # ---------------------------------------------------------------------------
-version: "3.8"
 
 services:
   # =======================================================================
@@ -25,10 +24,10 @@ services:
       - .env.production
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-srp}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-srp_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
       POSTGRES_DB: ${POSTGRES_DB:-srp}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -39,10 +38,6 @@ services:
       start_period: 30s
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "2.0"
@@ -61,9 +56,9 @@ services:
     container_name: srp_redis_prod
     env_file:
       - .env.production
-    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-}
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.production}
     ports:
-      - "${REDIS_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -74,10 +69,6 @@ services:
       start_period: 10s
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "1.0"
@@ -100,14 +91,14 @@ services:
       - .env.production
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-srp}:${POSTGRES_PASSWORD:-srp_password}@postgis:5432/${POSTGRES_DB:-srp}
-      REDIS_URL: redis://:${REDIS_PASSWORD:-}@redis:6379/0
+      REDIS_URL: redis://:${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.production}@redis:6379/0
       PORT: "8000"
       ENV: "production"
       WORKERS: "${WORKERS:-2}"
       FORECAST_MODEL_PATH: /app/ml_models/forecast_model.joblib
       ML_MODEL_PATH: /app/ml_models/model.onnx
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       - ./uploads:/app/uploads
       - ./ml_models:/app/ml_models:ro
@@ -118,10 +109,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "2.0"
@@ -160,10 +147,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "1.0"
@@ -187,7 +170,7 @@ services:
     image: prom/prometheus:v2.53.3
     container_name: srp_prometheus
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - prometheus_data:/prometheus
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -199,10 +182,6 @@ services:
       - --web.enable-lifecycle
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "1.0"
@@ -223,18 +202,14 @@ services:
       - .env.production
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in .env.production}
       GF_USERS_ALLOW_SIGN_UP: "false"
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     volumes:
       - grafana_data:/var/lib/grafana
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "0.5"
@@ -264,10 +239,6 @@ services:
         condition: service_started
     restart: unless-stopped
     deploy:
-      restart_policy:
-        condition: on-failure
-        delay: 5s
-        max_attempts: 10
       resources:
         limits:
           cpus: "0.5"

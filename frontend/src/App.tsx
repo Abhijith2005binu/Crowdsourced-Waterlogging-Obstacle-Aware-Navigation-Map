@@ -1,14 +1,17 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from "react";
 import { AlertTriangle, WifiOff, RefreshCw, ThumbsUp, CheckCircle2 } from "lucide-react";
-import Map3D, { type Hazard, type RouteFeature } from "./components/Map3D";
+import type { Hazard, RouteFeature } from "./components/Map3D";
 import SearchPanel from "./components/SearchPanel";
 import ReportModal from "./components/ReportModal";
 import NearbyPanel from "./components/NearbyPanel";
 import ForecastToggle from "./components/ForecastToggle";
+import AuthDialog from "./components/AuthDialog";
 import {
   api,
+  clearTokens,
+  getToken,
   uploadAssetUrl,
   type HazardDetail,
   type RouteResponse,
@@ -24,6 +27,8 @@ const CITIES = {
   kollam: { label: "Kollam (TKMCE)", lat: 8.9142, lon: 76.632 },
   delhi: { label: "New Delhi (CP)", lat: 28.6139, lon: 77.209 },
 };
+
+const Map3D = lazy(() => import("./components/Map3D"));
 
 function parseCoords(text: string): [number, number] | null {
   const parts = text.split(",").map((s) => parseFloat(s.trim()));
@@ -64,10 +69,14 @@ export default function App() {
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [heatmapData, setHeatmapData] = useState<GeoJSON.FeatureCollection | null>(null);
   const [risk, setRisk] = useState<number | null>(null);
+  const [riskBasis, setRiskBasis] = useState<string | null>(null);
+  const [rainfallSource, setRainfallSource] = useState<string | null>(null);
 
   const [driving, setDriving] = useState(false);
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
+  const [authDialogOpen, setAuthDialogOpen] = useState(false);
+  const [accountName, setAccountName] = useState<string | null>(null);
 
   const activeRouteCoordsRef = useRef<{
     oLat: number;
@@ -76,6 +85,13 @@ export default function App() {
     dLon: number;
   } | null>(null);
   const hazardRequestIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!getToken()) return;
+    api.me()
+      .then((profile) => setAccountName(profile.pseudonym || profile.email))
+      .catch(() => { clearTokens(); setAccountName(null); });
+  }, []);
 
   const refreshHazards = useCallback(
     async (lat = mapCenter.lat, lon = mapCenter.lon, rad = radiusM) => {
@@ -145,6 +161,18 @@ export default function App() {
       ]);
     },
     [penaltyA, proactive]
+  );
+
+  const handleOffRoute = useCallback(
+    (lat: number, lon: number) => {
+      const active = activeRouteCoordsRef.current;
+      if (!active) return;
+      setOriginText(`${lat.toFixed(5)}, ${lon.toFixed(5)}`);
+      handleCalculateRoute(lat, lon, active.dLat, active.dLon).catch((error) => {
+        setLiveBanner(`Could not recalculate from your location: ${(error as Error).message}`);
+      });
+    },
+    [handleCalculateRoute]
   );
 
   // Recalculate when Proactive Routing toggles while a route is displayed
@@ -247,6 +275,8 @@ export default function App() {
         api.futureHeatmap(mapCenter.lat, mapCenter.lon, 3, radiusM),
       ]);
       setRisk(d.future_risk_probability ?? null);
+      setRiskBasis(d.basis ?? null);
+      setRainfallSource(d.rainfall_source ?? null);
       setHeatmapData(hm);
     } catch (e) {
       console.error("Forecast failed", e);
@@ -299,7 +329,12 @@ export default function App() {
 
   const handleVote = useCallback(
     async (clusterId: number, vote: "confirm" | "clear") => {
-      await api.voteHazard(clusterId, vote);
+      try {
+        await api.voteHazard(clusterId, vote);
+      } catch (e) {
+        setLiveBanner((e as Error).message || "Your vote could not be recorded");
+        return;
+      }
       await refreshHazards();
       if (selectedHazard?.id === clusterId) {
         try {
@@ -357,6 +392,16 @@ export default function App() {
             <option value="delhi">New Delhi (CP)</option>
           </select>
 
+          {accountName ? (
+            <button type="button" onClick={() => {
+              api.logout().catch(() => {}).finally(() => { clearTokens(); setAccountName(null); });
+            }} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800" title="Sign out">
+              {accountName} · Sign out
+            </button>
+          ) : (
+            <button type="button" onClick={() => setAuthDialogOpen(true)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800">Sign in</button>
+          )}
+
           {queuedCount > 0 && (
             <button
               type="button"
@@ -389,7 +434,13 @@ export default function App() {
         </div>
       </header>
 
+      {authDialogOpen && <AuthDialog
+        onClose={() => setAuthDialogOpen(false)}
+        onAuthenticated={(name) => { setAccountName(name); setAuthDialogOpen(false); }}
+      />}
+
       <div className="flex-1 relative overflow-hidden">
+        <Suspense fallback={<div className="absolute inset-0 grid place-items-center bg-slate-950 text-sm text-slate-300">Loading map…</div>}>
         <Map3D
           hazards={hazards}
           routes={routes}
@@ -404,7 +455,9 @@ export default function App() {
           onMapPick={handleMapPick}
           onCenterChange={(lat, lon) => setMapCenter({ lat, lon })}
           onDriveFinish={() => setDriving(false)}
+          onOffRoute={handleOffRoute}
         />
+        </Suspense>
 
         {liveBanner && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-lg w-[90%] px-4 py-2.5 rounded-xl bg-red-600/95 border border-red-300/60 text-white text-xs font-medium shadow-2xl flex items-center gap-2.5">
@@ -453,6 +506,8 @@ export default function App() {
           showHeatmap={showHeatmap}
           onToggleHeatmap={handleToggleHeatmap}
           risk={risk}
+          riskBasis={riskBasis}
+          rainfallSource={rainfallSource}
           onRun={handleRunForecast}
         />
       </div>

@@ -69,8 +69,10 @@ docker compose -f docker-compose.prod.yml logs -f
 - **Frontend**: https://your-domain.com
 - **Backend API**: https://api.your-domain.com
 - **API Docs**: https://api.your-domain.com/docs
-- **Grafana**: https://your-domain.com:3000
-- **Prometheus**: https://your-domain.com:9090
+- **Grafana**: available on the server at `http://127.0.0.1:3000` (use an SSH tunnel for remote administration)
+- **Prometheus**: available on the server at `http://127.0.0.1:9090` (use an SSH tunnel for remote administration)
+
+Database, Redis, backend, and monitoring ports bind to loopback for host-side administration. Public traffic enters through nginx on ports 80/443; do not expose internal service ports through a cloud firewall.
 
 ## Architecture
 

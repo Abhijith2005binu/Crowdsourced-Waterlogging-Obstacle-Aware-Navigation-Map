@@ -3,6 +3,9 @@ const REFRESH_ENDPOINT = "/auth/refresh";
 const TOKEN_KEY = "srp_token";
 const REFRESH_TOKEN_KEY = "srp_refresh_token";
 
+export type AuthTokens = { access_token: string; refresh_token: string; token_type: string };
+export type UserProfile = { id: number; pseudonym: string; email: string | null; role: string };
+
 export function uploadAssetUrl(path: string | null | undefined): string | null {
   if (!path) return null;
   if (path.startsWith("http")) return path;
@@ -188,13 +191,13 @@ export const api = {
     request("/auth/register", {
       method: "POST",
       body: JSON.stringify(body),
-    }).then((r) => json(r)),
+    }).then((r) => json<AuthTokens>(r)),
 
   login: (body: { email: string; password: string }) =>
     request("/auth/login", {
       method: "POST",
       body: JSON.stringify(body),
-    }).then((r) => json(r)),
+    }).then((r) => json<AuthTokens>(r)),
 
   loginGoogle: (body: { id_token: string; dpdp_consent?: boolean }) =>
     request("/auth/google", {
@@ -217,7 +220,7 @@ export const api = {
       return json(r);
     }),
 
-  me: () => request("/auth/me").then((r) => json(r)),
+  me: () => request("/auth/me").then((r) => json<UserProfile>(r)),
 
   // ---- Reports ----
   submitReport: (form: FormData) =>
@@ -264,10 +267,10 @@ export const api = {
     lat: number,
     lon: number,
     horizonHours = 3,
-    rainfallMm = 14
-  ): Promise<{ future_risk_probability?: number; [key: string]: any }> =>
+    rainfallMm?: number
+  ): Promise<{ future_risk_probability?: number; basis?: "trained_model" | "fallback_formula"; rainfall_source?: string; [key: string]: any }> =>
     request(
-      `/api/v1/predictions/future?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}&rainfall_mm=${rainfallMm}`
+      `/api/v1/predictions/future?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}${rainfallMm == null ? "" : `&rainfall_mm=${rainfallMm}`}`
     ).then((r) => json(r)),
 
   futureHeatmap: (
