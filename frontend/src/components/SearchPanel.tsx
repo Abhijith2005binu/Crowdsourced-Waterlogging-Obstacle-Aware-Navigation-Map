@@ -10,6 +10,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Play,
+  Pause,
 } from "lucide-react";
 import type { RouteResponse } from "@/lib/api";
 
@@ -40,6 +42,10 @@ export default function SearchPanel({
   driving,
   onToggleDrive,
   onCalculate,
+  simulationEnabled,
+  simulationSpeed,
+  onToggleSimulation,
+  onSimulationSpeedChange,
 }: {
   className?: string;
   originText: string;
@@ -58,6 +64,10 @@ export default function SearchPanel({
     destLat: number,
     destLon: number
   ) => Promise<void>;
+  simulationEnabled: boolean;
+  simulationSpeed: number;
+  onToggleSimulation: () => void;
+  onSimulationSpeedChange: (v: number) => void;
 }) {
   const [loading, setLoading] = useState(false);
   const [autoLocating, setAutoLocating] = useState(false);
@@ -300,6 +310,42 @@ export default function SearchPanel({
                   Steps {showSteps ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
                 </button>
               )}
+
+              {/* Auto-drive simulation (no physical movement needed for testing) */}
+              <div className="mt-2 pt-2 border-t border-slate-700">
+                <button
+                  type="button"
+                  onClick={onToggleSimulation}
+                  disabled={!safest?.path?.length}
+                  className={`w-full py-1.5 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                    simulationEnabled
+                      ? "bg-amber-600 hover:bg-amber-500 text-white"
+                      : "bg-slate-700 hover:bg-slate-600 text-slate-300"
+                  } disabled:opacity-50`}
+                >
+                  {simulationEnabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  {simulationEnabled ? "Stop Auto-Drive" : "Start Auto-Drive (Sim)"}
+                </button>
+                <div className="flex items-center justify-between mt-1 text-[11px] text-slate-400">
+                  <span>Sim speed</span>
+                  <input
+                    type="range"
+                    min={3}
+                    max={25}
+                    step={1}
+                    value={simulationSpeed}
+                    onChange={(e) => onSimulationSpeedChange(Number(e.target.value))}
+                    className="w-24 accent-amber-500"
+                  />
+                  <span>{Math.round(simulationSpeed * 3.6)} km/h</span>
+                </div>
+                <p className="text-[10px] text-slate-500 mt-0.5">
+                  Moves a simulated vehicle along the safest route automatically — no GPS needed.
+                </p>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  Sim: {simulationEnabled ? "RUNNING" : "stopped"} • Speed: {Math.round(simulationSpeed * 3.6)} km/h
+                </div>
+              </div>
             </div>
 
             {showSteps && safest?.steps && (

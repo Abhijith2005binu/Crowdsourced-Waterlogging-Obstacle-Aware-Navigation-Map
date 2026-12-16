@@ -38,6 +38,57 @@ function parseCoords(text: string): [number, number] | null {
   return null;
 }
 
+function bearingBetween(p1: [number, number], p2: [number, number]): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const toDeg = (r: number) => (r * 180) / Math.PI;
+  const lon1 = toRad(p1[0]);
+  const lat1 = toRad(p1[1]);
+  const lon2 = toRad(p2[0]);
+  const lat2 = toRad(p2[1]);
+  const y = Math.sin(lon2 - lon1) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1);
+  return (toDeg(Math.atan2(y, x)) + 360) % 360;
+}
+
+function haversineMeters(a: [number, number], b: [number, number]): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(b[1] - a[1]);
+  const dLon = toRad(b[0] - a[0]);
+  const lat1 = toRad(a[1]);
+  const lat2 = toRad(b[1]);
+  const value = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
+}
+
+/** Given a distance traveled along a polyline, interpolate the [lon, lat] position and bearing. */
+function interpolateOnRoute(
+  distanceTraveled: number,
+  coords: [number, number][],
+  cumulative: number[],
+  total: number
+): { pos: [number, number]; bearing: number } {
+  if (coords.length < 2 || distanceTraveled >= total) {
+    return { pos: coords[coords.length - 1], bearing: 0 };
+  }
+  let segIndex = 0;
+  for (let i = 0; i < cumulative.length - 1; i++) {
+    if (distanceTraveled >= cumulative[i] && distanceTraveled < cumulative[i + 1]) {
+      segIndex = i;
+      break;
+    }
+  }
+  const segStart = cumulative[segIndex];
+  const segEnd = cumulative[segIndex + 1];
+  const segLen = segEnd - segStart;
+  const t = segLen === 0 ? 0 : (distanceTraveled - segStart) / segLen;
+  const p1 = coords[segIndex];
+  const p2 = coords[segIndex + 1];
+  const lon = p1[0] + (p2[0] - p1[0]) * t;
+  const lat = p1[1] + (p2[1] - p1[1]) * t;
+  const bearing = bearingBetween([lon, lat], p2);
+  return { pos: [lon, lat], bearing };
+}
+
 export default function App() {
   const [city, setCity] = useState<"kollam" | "delhi">("kollam");
   const [mapCenter, setMapCenter] = useState({ lat: 8.9142, lon: 76.632 });
@@ -73,6 +124,10 @@ export default function App() {
   const [rainfallSource, setRainfallSource] = useState<string | null>(null);
 
   const [driving, setDriving] = useState(false);
+  const [simulationEnabled, setSimulationEnabled] = useState(false);
+  const [simulationPos, setSimulationPos] = useState<[number, number] | null>(null); // [lon, lat]
+  const [simulationBearing, setSimulationBearing] = useState(0);
+  const [simulationSpeed, setSimulationSpeed] = useState(12); // m/s (~43 km/h)
   const [liveBanner, setLiveBanner] = useState<string | null>(null);
   const [queuedCount, setQueuedCount] = useState(0);
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
@@ -85,6 +140,11 @@ export default function App() {
     dLon: number;
   } | null>(null);
   const hazardRequestIdRef = useRef(0);
+  const simIntervalRef = useRef<number | null>(null);
+  const simDistanceRef = useRef(0);
+  const simRouteCoordsRef = useRef<[number, number][]>([]);
+  const simCumulativeDistRef = useRef<number[]>([]);
+  const simTotalDistRef = useRef(0);
 
   useEffect(() => {
     if (!getToken()) return;
@@ -231,6 +291,113 @@ export default function App() {
     },
     null
   );
+
+  // Toggle auto-drive simulation (moves a vehicle along the safest route without real GPS).
+  const handleToggleSimulation = useCallback(() => {
+    if (!routeResult?.safest?.path?.length) {
+      setLiveBanner("Calculate a route first before starting auto-drive.");
+      return;
+    }
+    const next = !simulationEnabled;
+    console.log("[SIM] toggleSimulation", { next, routeHasPath: !!routeResult?.safest?.path?.length });
+    setSimulationEnabled(next);
+    simDistanceRef.current = 0;
+    if (next) {
+      setDriving(true);
+      setLiveBanner("Auto-drive started — simulated vehicle moving along safest route.");
+    } else {
+      setDriving(false);
+      setLiveBanner("Auto-drive stopped.");
+    }
+  }, [simulationEnabled, driving, routeResult]);
+
+  // Initialize simulated-drive route data when navigation starts.
+  useEffect(() => {
+    if (!driving || !simulationEnabled || !routeResult?.safest?.path?.length) return;
+    const coords: [number, number][] = routeResult.safest.path;
+    const cumulative: number[] = [0];
+    let total = 0;
+    for (let i = 1; i < coords.length; i++) {
+      total += haversineMeters(coords[i - 1], coords[i]);
+      cumulative.push(total);
+    }
+    simRouteCoordsRef.current = coords;
+    simCumulativeDistRef.current = cumulative;
+    simTotalDistRef.current = total;
+    simDistanceRef.current = 0;
+    console.log("[SIM] init route", { coords: coords.length, totalMeters: total, startPos: coords[0] });
+    setSimulationPos(coords[0]);
+    setSimulationBearing(bearingBetween(coords[0], coords[1]));
+  }, [driving, simulationEnabled, routeResult?.safest?.path]);
+
+  // Re-init sim route data if the route is recalculated while driving (e.g. hazard detour).
+  useEffect(() => {
+    if (!driving || !simulationEnabled || !routeResult?.safest?.path?.length) return;
+    const coords: [number, number][] = routeResult.safest.path;
+    const cumulative: number[] = [0];
+    let total = 0;
+    for (let i = 1; i < coords.length; i++) {
+      total += haversineMeters(coords[i - 1], coords[i]);
+      cumulative.push(total);
+    }
+    simRouteCoordsRef.current = coords;
+    simCumulativeDistRef.current = cumulative;
+    simTotalDistRef.current = total;
+    const { pos, bearing } = interpolateOnRoute(
+      Math.min(simDistanceRef.current, total),
+      coords,
+      cumulative,
+      total
+    );
+    setSimulationPos(pos);
+    setSimulationBearing(bearing);
+  }, [routeResult?.safest?.path]);
+
+  // Simulation tick: advance position along the route automatically.
+  useEffect(() => {
+    if (!driving || !simulationEnabled) {
+      if (simIntervalRef.current !== null) {
+        window.clearInterval(simIntervalRef.current);
+        simIntervalRef.current = null;
+      }
+      return;
+    }
+    if (!simRouteCoordsRef.current.length) return;
+    const tickMs = 200;
+    let tickCount = 0;
+    simIntervalRef.current = window.setInterval(() => {
+      tickCount++;
+      simDistanceRef.current += simulationSpeed * (tickMs / 1000);
+      const total = simTotalDistRef.current;
+      if (tickCount <= 5 || tickCount % 50 === 0) {
+        console.log("[SIM] tick", { tickCount, distance: simDistanceRef.current, total });
+      }
+      if (simDistanceRef.current >= total) {
+        console.log("[SIM] arrived");
+        window.clearInterval(simIntervalRef.current!);
+        simIntervalRef.current = null;
+        setSimulationEnabled(false);
+        setDriving(false);
+        setSimulationPos(simRouteCoordsRef.current[simRouteCoordsRef.current.length - 1]);
+        setLiveBanner("You have arrived (simulated).");
+        return;
+      }
+      const { pos, bearing } = interpolateOnRoute(
+        simDistanceRef.current,
+        simRouteCoordsRef.current,
+        simCumulativeDistRef.current,
+        total
+      );
+      setSimulationPos(pos);
+      setSimulationBearing(bearing);
+    }, tickMs);
+    return () => {
+      if (simIntervalRef.current !== null) {
+        window.clearInterval(simIntervalRef.current);
+        simIntervalRef.current = null;
+      }
+    };
+  }, [driving, simulationEnabled, simulationSpeed]);
 
   const handleCityChange = (nextCity: "kollam" | "delhi") => {
     setCity(nextCity);
@@ -448,13 +615,19 @@ export default function App() {
           showHeatmap={showHeatmap}
           pickMode={pickMode}
           driving={driving}
+          simulationEnabled={simulationEnabled}
+          simulatedPosition={simulationPos}
+          simulationBearing={simulationBearing}
           flyToTarget={flyToTarget}
           originPoint={parsedOrigin ? [parsedOrigin[1], parsedOrigin[0]] : null}
           destPoint={parsedDest ? [parsedDest[1], parsedDest[0]] : null}
           onHazardClick={handleSelectHazard}
           onMapPick={handleMapPick}
           onCenterChange={(lat, lon) => setMapCenter({ lat, lon })}
-          onDriveFinish={() => setDriving(false)}
+          onDriveFinish={() => {
+            setDriving(false);
+            setSimulationEnabled(false);
+          }}
           onOffRoute={handleOffRoute}
         />
         </Suspense>
@@ -482,6 +655,10 @@ export default function App() {
           driving={driving}
           onToggleDrive={() => setDriving((d) => !d)}
           onCalculate={handleCalculateRoute}
+          simulationEnabled={simulationEnabled}
+          simulationSpeed={simulationSpeed}
+          onToggleSimulation={handleToggleSimulation}
+          onSimulationSpeedChange={setSimulationSpeed}
         />
 
         <NearbyPanel

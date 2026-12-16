@@ -64,6 +64,9 @@ export default function Map3D({
   onCenterChange,
   onDriveFinish,
   onOffRoute,
+  simulatedPosition = null,
+  simulationEnabled = false,
+  simulationBearing = 0,
 }: {
   hazards?: Hazard[];
   routes?: RouteFeature[];
@@ -79,6 +82,12 @@ export default function Map3D({
   onCenterChange?: (lat: number, lon: number) => void;
   onDriveFinish?: () => void;
   onOffRoute?: (lat: number, lon: number) => void;
+  /** Simulated [lon, lat] position for auto-drive testing (no physical movement needed). */
+  simulatedPosition?: [number, number] | null;
+  /** When true, ignores real GPS and moves the drive puck along the route automatically. */
+  simulationEnabled?: boolean;
+  /** Bearing (degrees) for the simulated drive puck. */
+  simulationBearing?: number;
 }) {
   const mapRef = useRef<maplibregl.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -91,6 +100,11 @@ export default function Map3D({
   const onDriveFinishRef = useRef(onDriveFinish);
   const onOffRouteRef = useRef(onOffRoute);
   const destinationRef = useRef(destPoint);
+  const simulatedPositionRef = useRef<[number, number] | null>(null);
+  const simulationEnabledRef = useRef(false);
+  const simulationBearingRef = useRef(0);
+  const driveMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const markerElementRef = useRef<HTMLDivElement | null>(null);
   const [navigationMessage, setNavigationMessage] = useState<string | null>(null);
 
   hazardsRef.current = hazards;
@@ -102,6 +116,9 @@ export default function Map3D({
   onDriveFinishRef.current = onDriveFinish;
   onOffRouteRef.current = onOffRoute;
   destinationRef.current = destPoint;
+  simulatedPositionRef.current = simulatedPosition;
+  simulationEnabledRef.current = simulationEnabled;
+  simulationBearingRef.current = simulationBearing;
 
   const [initialized, setInitialized] = useState(false);
   const [is3D, setIs3D] = useState(true);
@@ -545,26 +562,30 @@ export default function Map3D({
     });
   }, [flyToTarget, initialized, is3D]);
 
-  // Follow live GPS and recalculate when the device leaves the route corridor.
+  // Follow live GPS (or simulated position) along the safest route corridor.
+  // Sets up the drive marker once; ongoing position updates come from either
+  // the GPS watch (real mode) or the sync effect below (simulation mode).
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !initialized) return;
     const safest = routesRef.current.find((r) => r.label === "Safest") || routesRef.current[0];
 
     if (!driving || !safest || safest.coords.length < 2) {
-      if (!driving) setNavigationMessage(null);
+      if (!driving) {
+        setNavigationMessage(null);
+        driveMarkerRef.current?.remove();
+        driveMarkerRef.current = null;
+        markerElementRef.current = null;
+      }
       return;
     }
-    if (!navigator.geolocation) {
-      setNavigationMessage("This device does not provide GPS navigation.");
-      onDriveFinishRef.current?.();
-      return;
-    }
+
     const coords = safest.coords;
     let lastRerouteAt = 0;
     let finished = false;
+
     const markerElement = document.createElement("div");
-    markerElement.setAttribute("aria-label", "Your live GPS position");
+    markerElement.setAttribute("aria-label", "Your position");
     Object.assign(markerElement.style, {
       width: "34px",
       height: "34px",
@@ -585,6 +606,7 @@ export default function Map3D({
       filter: "drop-shadow(0 1px 1px rgba(15, 23, 42, 0.45))",
     });
     markerElement.appendChild(arrowElement);
+
     const driveMarker = new maplibregl.Marker({
       element: markerElement,
       anchor: "center",
@@ -594,6 +616,9 @@ export default function Map3D({
       .setLngLat(coords[0])
       .addTo(map);
 
+    driveMarkerRef.current = driveMarker;
+    markerElementRef.current = markerElement;
+
     const toMeters = (a: [number, number], b: [number, number]) => {
       const rad = (n: number) => (n * Math.PI) / 180;
       const dLat = rad(b[1] - a[1]);
@@ -601,65 +626,107 @@ export default function Map3D({
       const value = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
       return 6371000 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value));
     };
-    setNavigationMessage("Waiting for a reliable GPS fix…");
-    const watchId = navigator.geolocation.watchPosition(
-      ({ coords: position }) => {
-        if (finished || position.accuracy > 100) return;
-        const current: [number, number] = [position.longitude, position.latitude];
-        const activeRoute = routesRef.current.find((route) => route.label === "Safest") || routesRef.current[0];
-        const activeCoords = activeRoute?.coords?.length ? activeRoute.coords : coords;
-        let nearestIndex = 0;
-        let nearestDistance = Number.POSITIVE_INFINITY;
-        activeCoords.slice(0, -1).forEach((start, index) => {
-          const end = activeCoords[index + 1];
-          const longitudeScale = 111320 * Math.cos((current[1] * Math.PI) / 180);
-          const ax = (start[0] - current[0]) * longitudeScale;
-          const ay = (start[1] - current[1]) * 110540;
-          const bx = (end[0] - current[0]) * longitudeScale;
-          const by = (end[1] - current[1]) * 110540;
-          const dx = bx - ax;
-          const dy = by - ay;
-          const lengthSq = dx * dx + dy * dy;
-          const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSq));
-          const distance = Math.hypot(ax + t * dx, ay + t * dy);
-          if (distance < nearestDistance) {
-            nearestDistance = distance;
-            nearestIndex = index;
-          }
-        });
-        const next = activeCoords[Math.min(nearestIndex + 1, activeCoords.length - 1)];
-        const bearing = bearingBetween(current, next);
-        markerElement.style.opacity = "1";
-        driveMarker.setLngLat(current);
-        driveMarker.setRotation((bearing - map.getBearing() + 360) % 360);
-        map.easeTo({ center: current, zoom: 16.5, pitch: 60, bearing, duration: 700 });
-        setNavigationMessage(`GPS active • accuracy ±${Math.round(position.accuracy)} m`);
-        if (nearestDistance > 75 && Date.now() - lastRerouteAt > 15000) {
-          lastRerouteAt = Date.now();
-          setNavigationMessage("You are off route. Finding a safer route from your location…");
-          onOffRouteRef.current?.(position.latitude, position.longitude);
-        }
-        const destination = destinationRef.current;
-        if (destination && toMeters(current, destination) <= 20) {
-          finished = true;
-          setNavigationMessage("You have arrived.");
-          onDriveFinishRef.current?.();
-        }
-      },
-      () => {
-        if (finished) return;
-        finished = true;
-        setNavigationMessage("GPS access failed. Allow location access and start navigation again.");
-        onDriveFinishRef.current?.();
-      },
-      { enableHighAccuracy: true, maximumAge: 1500, timeout: 15000 }
-    );
 
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-      driveMarker.remove();
+    const updatePosition = (current: [number, number], source: "gps" | "sim") => {
+      if (finished) return;
+      const activeRoute = routesRef.current.find((route) => route.label === "Safest") || routesRef.current[0];
+      const activeCoords = activeRoute?.coords?.length ? activeRoute.coords : coords;
+      let nearestIndex = 0;
+      let nearestDistance = Number.POSITIVE_INFINITY;
+      activeCoords.slice(0, -1).forEach((start, index) => {
+        const end = activeCoords[index + 1];
+        const longitudeScale = 111320 * Math.cos((current[1] * Math.PI) / 180);
+        const ax = (start[0] - current[0]) * longitudeScale;
+        const ay = (start[1] - current[1]) * 110540;
+        const bx = (end[0] - current[0]) * longitudeScale;
+        const by = (end[1] - current[1]) * 110540;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lengthSq = dx * dx + dy * dy;
+        const t = lengthSq === 0 ? 0 : Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lengthSq));
+        const distance = Math.hypot(ax + t * dx, ay + t * dy);
+        if (distance < nearestDistance) {
+          nearestDistance = distance;
+          nearestIndex = index;
+        }
+      });
+      const next = activeCoords[Math.min(nearestIndex + 1, activeCoords.length - 1)];
+      const b = bearingBetween(current, next);
+      markerElement.style.opacity = "1";
+      driveMarker.setLngLat(current);
+      driveMarker.setRotation((b - map.getBearing() + 360) % 360);
+      map.easeTo({ center: current, zoom: 16.5, pitch: 60, bearing: b, duration: source === "gps" ? 700 : 250 });
+
+      const navMsg = source === "gps" ? `GPS active` : `Simulated drive`;
+      setNavigationMessage(`${navMsg} • following safest route`);
+
+      if (nearestDistance > 75 && Date.now() - lastRerouteAt > 15000) {
+        lastRerouteAt = Date.now();
+        setNavigationMessage("You are off route. Finding a safer route from your location…");
+        onOffRouteRef.current?.(current[1], current[0]);
+      }
+      const destination = destinationRef.current;
+      if (destination && toMeters(current, destination) <= 20) {
+        finished = true;
+        setNavigationMessage("You have arrived.");
+        onDriveFinishRef.current?.();
+      }
     };
-  }, [driving, initialized]);
+
+    // In simulation mode, never start GPS watch — position comes from parent props via the sync effect.
+    if (!simulationEnabledRef.current) {
+      if (!navigator.geolocation) {
+        setNavigationMessage("This device does not provide GPS navigation.");
+        onDriveFinishRef.current?.();
+        return;
+      }
+      setNavigationMessage("Waiting for a reliable GPS fix…");
+      const watchId = navigator.geolocation.watchPosition(
+        ({ coords: position }) => {
+          if (finished || position.accuracy > 100) return;
+          const current: [number, number] = [position.longitude, position.latitude];
+          updatePosition(current, "gps");
+        },
+        () => {
+          if (finished) return;
+          finished = true;
+          setNavigationMessage("GPS access failed. Allow location access and start navigation again.");
+          onDriveFinishRef.current?.();
+        },
+        { enableHighAccuracy: true, maximumAge: 1500, timeout: 15000 }
+      );
+      return () => {
+        navigator.geolocation.clearWatch(watchId);
+        driveMarkerRef.current?.remove();
+        driveMarkerRef.current = null;
+        markerElementRef.current = null;
+        finished = true;
+      };
+    }
+
+    // Simulation mode: set initial puck position immediately.
+    if (simulatedPositionRef.current) {
+      console.log("[MAP3D] drive effect init sim puck", { pos: simulatedPositionRef.current });
+      updatePosition(simulatedPositionRef.current, "sim");
+    } else {
+      console.log("[MAP3D] drive effect no sim position yet", { simulationEnabled: simulationEnabledRef.current });
+    }
+  }, [driving, initialized, simulationEnabledRef.current]);
+
+  // Keep the simulated drive puck in sync when the parent updates its position/bearing.
+  useEffect(() => {
+    if (!simulationEnabledRef.current || !simulatedPositionRef.current) return;
+    const map = mapRef.current;
+    if (!map || !initialized || !driveMarkerRef.current || !markerElementRef.current) return;
+
+    const current = simulatedPositionRef.current;
+    const b = simulationBearingRef.current;
+    markerElementRef.current.style.opacity = "1";
+    driveMarkerRef.current.setLngLat(current);
+    driveMarkerRef.current.setRotation((b - map.getBearing() + 360) % 360);
+    map.easeTo({ center: current, zoom: 16.5, pitch: 60, bearing: b, duration: 200 });
+    console.log("[MAP3D] sync sim puck", { current, bearing: b, opacity: markerElementRef.current.style.opacity });
+  }, [simulatedPosition, simulationBearing, initialized]);
 
   const toggle3D = () => {
     const map = mapRef.current;
