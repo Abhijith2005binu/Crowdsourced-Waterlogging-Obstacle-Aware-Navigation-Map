@@ -1,0 +1,111 @@
+{
+  "model": "onnx:model.onnx",
+  "samples": 30,
+  "accuracy": 0.3333,
+  "ece": 0.1388,
+  "macro_precision": 0.287,
+  "macro_recall": 0.3333,
+  "macro_f1": 0.2802,
+  "latency_ms": {
+    "mean_per_image": 3.861,
+    "p50_per_image": 3.861,
+    "p95_per_image": 3.861,
+    "images_per_sec": 259.0
+  },
+  "per_class": {
+    "flooded": {
+      "precision": 0.25,
+      "recall": 0.2,
+      "f1": 0.2222,
+      "support": 5
+    },
+    "wet": {
+      "precision": 1.0,
+      "recall": 0.8,
+      "f1": 0.8889,
+      "support": 5
+    },
+    "dry_road": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 5
+    },
+    "fallen_tree": {
+      "precision": 0.25,
+      "recall": 0.2,
+      "f1": 0.2222,
+      "support": 5
+    },
+    "roadblock": {
+      "precision": 0.2222,
+      "recall": 0.8,
+      "f1": 0.3478,
+      "support": 5
+    },
+    "pothole": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "support": 5
+    }
+  },
+  "confusion_matrix": [
+    [
+      1,
+      0,
+      0,
+      0,
+      4,
+      0
+    ],
+    [
+      1,
+      4,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      2,
+      2,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      1,
+      4,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      1,
+      4,
+      0
+    ],
+    [
+      1,
+      0,
+      0,
+      0,
+      4,
+      0
+    ]
+  ],
+  "class_names": [
+    "flooded",
+    "wet",
+    "dry_road",
+    "fallen_tree",
+    "roadblock",
+    "pothole"
+  ]
+}

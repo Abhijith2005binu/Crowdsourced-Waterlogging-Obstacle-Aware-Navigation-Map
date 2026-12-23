@@ -22,6 +22,8 @@ from torchvision import transforms
 
 CLASS_NAMES = ["flooded", "wet", "dry_road", "fallen_tree", "roadblock", "pothole"]
 SEVERITY_NAMES = ["ankle", "knee", "vehicle_deep"]
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
 
 
 def add_rain_streaks(img: np.ndarray, num_streaks: int = 15) -> np.ndarray:
@@ -124,6 +126,7 @@ class FloodObstacleDataset(Dataset):
 
         arr = arr.astype(np.float32) / 255.0
         arr = np.transpose(arr, (2, 0, 1))  # CHW
+        arr = (arr - IMAGENET_MEAN) / IMAGENET_STD  # match backend/app/services/vision.py
         tensor = torch.from_numpy(arr)
 
         target = torch.tensor(cls_idx, dtype=torch.long)
@@ -133,13 +136,15 @@ class FloodObstacleDataset(Dataset):
         return tensor, target
 
 
-def get_dataloaders(root, batch_size=32, image_size=224, multi_task=False):
+def get_dataloaders(root, batch_size=32, image_size=224, multi_task=False, num_workers=None):
+    if num_workers is None:
+        num_workers = 0 if os.name == "nt" else 2
     train_ds = FloodObstacleDataset(root, "train", image_size, multi_task, augment=True)
     val_ds = FloodObstacleDataset(root, "val", image_size, multi_task, augment=False)
     test_ds = FloodObstacleDataset(root, "test", image_size, multi_task, augment=False)
-    train_dl = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=2)
-    val_dl = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=2)
-    test_dl = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=2)
+    train_dl = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers)
+    val_dl = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
+    test_dl = DataLoader(test_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     return train_dl, val_dl, test_dl
 
 

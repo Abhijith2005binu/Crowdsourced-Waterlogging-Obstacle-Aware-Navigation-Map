@@ -34,7 +34,7 @@ def _fallback_risk_score(cluster_freq: float, elevation_m: float, hour: int, rai
     base = 1.0 - math.exp(-0.28 * cluster_freq)
     elev_factor = max(0.0, min(0.35, (60.0 - elevation_m) / 100.0))
     rain_factor = min(0.45, rainfall_mm / 35.0)
-    diurnal = 0.1 if (6 <= hour <= 10 or 16 <= hour <= 21) else 0.0
+    diurnal = 0.1 if (10 <= hour <= 16) else 0.0
     return max(0.05, min(0.98, round(0.12 + base * 0.45 + elev_factor + rain_factor + diurnal, 3)))
 
 

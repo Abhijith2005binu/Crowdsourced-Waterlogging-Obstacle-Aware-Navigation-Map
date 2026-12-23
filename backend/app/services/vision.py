@@ -25,16 +25,21 @@ CLASS_NAMES = ["flooded", "wet", "dry_road", "fallen_tree", "roadblock", "pothol
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(3, 1, 1)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(3, 1, 1)
 _session = None
+_session_mtime = None
 
 
 def _get_onnx_session():
-    global _session
-    if _session is not None:
-        return _session
+    global _session, _session_mtime
     if not _ORT_AVAILABLE or not os.path.exists(MODEL_PATH):
+        _session = None
+        _session_mtime = None
         return None
+    mtime = os.path.getmtime(MODEL_PATH)
+    if _session is not None and mtime == _session_mtime:
+        return _session
     try:
-        _session = ort.InferenceSession(MODEL_PATH)
+        _session = ort.InferenceSession(MODEL_PATH, providers=["CPUExecutionProvider"])
+        _session_mtime = mtime
         return _session
     except Exception:
         return None
@@ -73,7 +78,7 @@ def blur_score(image_bytes: bytes) -> float:
     img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
     if img is None:
         return 0.0
-    return float(cv2.Laplacian(img, cv2.CV_64F).variance())
+    return float(cv2.Laplacian(img, cv2.CV_64F).var())
 
 
 def is_tiny_or_screenshot(image_bytes: bytes, min_side: int = 256) -> bool:
