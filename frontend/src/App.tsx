@@ -111,6 +111,9 @@ export default function App() {
 
   const [selectedHazard, setSelectedHazard] = useState<Hazard | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<HazardDetail | null>(null);
+  const [approachPrompt, setApproachPrompt] = useState<Hazard | null>(null);
+  const [evidenceFile, setEvidenceFile] = useState<File | null>(null);
+  const [evidenceBusy, setEvidenceBusy] = useState(false);
 
   const [reportOpen, setReportOpen] = useState(false);
   const [reportCoords, setReportCoords] = useState<{ lat: number; lon: number } | null>(null);
@@ -118,6 +121,7 @@ export default function App() {
 
   const [forecastOn, setForecastOn] = useState(false);
   const [showHeatmap, setShowHeatmap] = useState(false);
+  const [heatmapScope, setHeatmapScope] = useState<"local" | "kerala">("kerala");
   const [heatmapData, setHeatmapData] = useState<GeoJSON.FeatureCollection | null>(null);
   const [risk, setRisk] = useState<number | null>(null);
   const [riskBasis, setRiskBasis] = useState<string | null>(null);
@@ -145,6 +149,8 @@ export default function App() {
   const simRouteCoordsRef = useRef<[number, number][]>([]);
   const simCumulativeDistRef = useRef<number[]>([]);
   const simTotalDistRef = useRef(0);
+  const promptedHazardIdsRef = useRef<Set<number>>(new Set());
+  const lastDrivePosRef = useRef<{ lat: number; lon: number } | null>(null);
 
   useEffect(() => {
     if (!getToken()) return;
@@ -235,6 +241,24 @@ export default function App() {
     [handleCalculateRoute]
   );
 
+  const handleDrivePosition = useCallback((lat: number, lon: number) => {
+    lastDrivePosRef.current = { lat, lon };
+    if (!driving && !simulationEnabled) return;
+    let nearest: { hazard: Hazard; distance: number } | null = null;
+    for (const h of hazards) {
+      if (h.status === "RESOLVED") continue;
+      const distance = haversineMeters([lon, lat], [h.lon, h.lat]);
+      if (distance > 90) continue;
+      if (!nearest || distance < nearest.distance) nearest = { hazard: h, distance };
+    }
+    if (!nearest) return;
+    if (promptedHazardIdsRef.current.has(nearest.hazard.id)) return;
+    if (selectedHazard?.id === nearest.hazard.id || approachPrompt?.id === nearest.hazard.id) return;
+    promptedHazardIdsRef.current.add(nearest.hazard.id);
+    setEvidenceFile(null);
+    setApproachPrompt(nearest.hazard);
+  }, [driving, simulationEnabled, hazards, selectedHazard, approachPrompt]);
+
   // Recalculate when Proactive Routing toggles while a route is displayed
   useEffect(() => {
     if (activeRouteCoordsRef.current) {
@@ -302,6 +326,8 @@ export default function App() {
     console.log("[SIM] toggleSimulation", { next, routeHasPath: !!routeResult?.safest?.path?.length });
     setSimulationEnabled(next);
     simDistanceRef.current = 0;
+    promptedHazardIdsRef.current.clear();
+    setApproachPrompt(null);
     if (next) {
       setDriving(true);
       setLiveBanner("Auto-drive started — simulated vehicle moving along safest route.");
@@ -439,16 +465,29 @@ export default function App() {
     try {
       const [d, hm] = await Promise.all([
         api.futureRisk(mapCenter.lat, mapCenter.lon, 3),
-        api.futureHeatmap(mapCenter.lat, mapCenter.lon, 3, radiusM),
+        api.futureHeatmap(
+          mapCenter.lat,
+          mapCenter.lon,
+          3,
+          heatmapScope === "kerala" ? 50000 : radiusM,
+          heatmapScope === "kerala"
+            ? { scope: "kerala", stepDeg: 0.04, maxPoints: 3500 }
+            : { scope: "local" }
+        ),
       ]);
       setRisk(d.future_risk_probability ?? null);
       setRiskBasis(d.basis ?? null);
       setRainfallSource(d.rainfall_source ?? null);
       setHeatmapData(hm);
+      if (heatmapScope === "kerala") {
+        // Frame the whole state when showing statewide coverage.
+        setFlyToTarget({ lat: 10.2, lon: 76.3, zoom: 7.2, ts: Date.now() });
+      }
     } catch (e) {
       console.error("Forecast failed", e);
+      setLiveBanner(`Forecast failed: ${(e as Error).message}`);
     }
-  }, [mapCenter.lat, mapCenter.lon, radiusM]);
+  }, [mapCenter.lat, mapCenter.lon, radiusM, heatmapScope]);
 
   const handleToggleHeatmap = async () => {
     const next = !showHeatmap;
@@ -457,6 +496,15 @@ export default function App() {
       await handleRunForecast();
     }
   };
+
+  // When scope changes while heatmap is visible, regenerate for the selected coverage.
+  const prevScopeRef = useRef<"local" | "kerala">(heatmapScope);
+  useEffect(() => {
+    if (showHeatmap && prevScopeRef.current !== heatmapScope) {
+      handleRunForecast().catch(() => {});
+    }
+    prevScopeRef.current = heatmapScope;
+  }, [heatmapScope, showHeatmap, handleRunForecast]);
 
   const handleReportSubmit = useCallback(
     async (formData: FormData) => {
@@ -498,6 +546,7 @@ export default function App() {
     async (clusterId: number, vote: "confirm" | "clear") => {
       try {
         await api.voteHazard(clusterId, vote);
+        setLiveBanner(vote === "confirm" ? "Thanks — hazard confirmed." : "Thanks — marked as clear.");
       } catch (e) {
         setLiveBanner((e as Error).message || "Your vote could not be recorded");
         return;
@@ -512,9 +561,51 @@ export default function App() {
           setSelectedHazard(null);
         }
       }
+      if (approachPrompt?.id === clusterId) {
+        setApproachPrompt(null);
+        setEvidenceFile(null);
+      }
     },
-    [refreshHazards, selectedHazard]
+    [refreshHazards, selectedHazard, approachPrompt]
   );
+
+  const handleSubmitEvidence = useCallback(async (clusterId: number, vote: "confirm" | "clear") => {
+    if (!evidenceFile) {
+      await handleVote(clusterId, vote);
+      return;
+    }
+    const pos = lastDrivePosRef.current || (approachPrompt ? { lat: approachPrompt.lat, lon: approachPrompt.lon } : null);
+    if (!pos) {
+      setLiveBanner("Location unavailable. Move closer or allow location, then try again.");
+      return;
+    }
+    setEvidenceBusy(true);
+    try {
+      const form = new FormData();
+      form.append("image", evidenceFile);
+      form.append("lat", String(pos.lat));
+      form.append("lon", String(pos.lon));
+      form.append("vote", vote);
+      await api.submitHazardEvidence(clusterId, form);
+      setLiveBanner("Thanks — evidence uploaded. Trust score updated.");
+      setApproachPrompt(null);
+      setEvidenceFile(null);
+      await refreshHazards();
+      if (selectedHazard?.id === clusterId) {
+        try {
+          const det = await api.hazardDetail(clusterId);
+          setSelectedDetail(det);
+          setSelectedHazard(det);
+        } catch {
+          // ignore
+        }
+      }
+    } catch (e) {
+      setLiveBanner((e as Error).message || "Evidence upload failed");
+    } finally {
+      setEvidenceBusy(false);
+    }
+  }, [evidenceFile, approachPrompt, refreshHazards, selectedHazard, handleVote]);
 
   const handleMapPick = (lat: number, lon: number) => {
     const formatted = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
@@ -627,8 +718,10 @@ export default function App() {
           onDriveFinish={() => {
             setDriving(false);
             setSimulationEnabled(false);
+            setApproachPrompt(null);
           }}
           onOffRoute={handleOffRoute}
+          onDrivePosition={handleDrivePosition}
         />
         </Suspense>
 
@@ -671,7 +764,7 @@ export default function App() {
         />
 
         <ForecastToggle
-          className="absolute bottom-4 left-4 w-[270px]"
+          className="absolute bottom-4 left-4 w-[300px]"
           forecastOn={forecastOn}
           onToggleForecast={() => {
             const next = !forecastOn;
@@ -682,11 +775,75 @@ export default function App() {
           onToggleProactive={setProactive}
           showHeatmap={showHeatmap}
           onToggleHeatmap={handleToggleHeatmap}
+          heatmapScope={heatmapScope}
+          onHeatmapScopeChange={setHeatmapScope}
           risk={risk}
           riskBasis={riskBasis}
           rainfallSource={rainfallSource}
           onRun={handleRunForecast}
         />
+
+        {approachPrompt && (
+          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(560px,calc(100vw-2rem))] rounded-xl border border-amber-400/60 bg-slate-900/95 backdrop-blur-md shadow-2xl p-3">
+            <div className="flex items-start gap-3">
+              <div className="mt-0.5 rounded-full bg-amber-500/20 p-2 border border-amber-400/40">
+                <AlertTriangle className="w-4 h-4 text-amber-300" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-semibold text-slate-100">
+                  You're passing a reported hazard
+                </div>
+                <div className="text-xs text-slate-300 mt-0.5">
+                  <span className="capitalize">{approachPrompt.obstacle_type.replace("_", " ")}</span>
+                  {" "}({approachPrompt.severity}) nearby. Is it still present?
+                </div>
+                <div className="mt-2 space-y-2">
+                  <label className="block">
+                    <span className="text-[11px] text-slate-400">Optional photo (increases trust when confirmed)</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => setEvidenceFile(e.target.files?.[0] || null)}
+                      className="mt-1 block w-full text-[11px] text-slate-300 file:mr-2 file:rounded file:border-0 file:bg-slate-700 file:px-2 file:py-1 file:text-slate-100"
+                    />
+                  </label>
+                  {evidenceFile && (
+                    <div className="text-[11px] text-cyan-300 truncate">Selected: {evidenceFile.name}</div>
+                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={evidenceBusy}
+                      onClick={() => handleSubmitEvidence(approachPrompt.id, "confirm")}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600 border border-emerald-500/50 text-emerald-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <ThumbsUp className="w-3.5 h-3.5" /> {evidenceFile ? "Confirm + Upload Photo" : "Yes, still there"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={evidenceBusy}
+                      onClick={() => handleSubmitEvidence(approachPrompt.id, "clear")}
+                      className="px-3 py-1.5 rounded-lg bg-purple-600/25 hover:bg-purple-600 border border-purple-500/50 text-purple-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" /> {evidenceFile ? "Clear + Upload Photo" : "No, road is clear"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={evidenceBusy}
+                      onClick={() => { setApproachPrompt(null); setEvidenceFile(null); }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-medium transition disabled:opacity-50"
+                    >
+                      Not now
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Photo is optional. If uploaded, it is blurred/EXIF-stripped and used as evidence to update trust.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {reportOpen && (

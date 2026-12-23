@@ -78,13 +78,19 @@ async def simulate_drill(
             "trust": cluster.trust,
             "severity": cluster.severity,
             "obstacle_type": cluster.obstacle_type,
-            "support": cluster.support,
+            "support": c.support if False else cluster.support,
             "lat": target_lat,
             "lon": target_lon,
             "drill": True,
             "updated_at": now.isoformat(),
         }
     )
+    # Push alerts to subscribed users in the area
+    try:
+        from app.api.subscriptions import deliver_push_for_cluster
+        await deliver_push_for_cluster(session, cluster, target_lat, target_lon, cluster.status)
+    except Exception:
+        pass
 
     return {
         "cluster_id": cluster.id,

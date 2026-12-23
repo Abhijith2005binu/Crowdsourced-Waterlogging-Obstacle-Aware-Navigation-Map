@@ -227,7 +227,7 @@ async def unhandled_exception(request: Request, exc: Exception):
 # ---------------------------------------------------------------------------
 # Routers
 # ---------------------------------------------------------------------------
-from app.api import reports, hazards, routing, predictions, moderator, alerts, auth, demo  # noqa: E402
+from app.api import reports, hazards, routing, predictions, moderator, alerts, auth, demo, subscriptions, authority  # noqa: E402
 
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -241,6 +241,8 @@ app.include_router(predictions.router, prefix="/api/v1", tags=["predictions"])
 app.include_router(moderator.router, prefix="/api/v1", tags=["moderator"])
 app.include_router(alerts.router, prefix="/api/v1", tags=["alerts"])
 app.include_router(demo.router, prefix="/api/v1", tags=["demo"])
+app.include_router(subscriptions.router, prefix="/api/v1", tags=["subscriptions"])
+app.include_router(authority.router, prefix="/api/v1", tags=["authority"])
 
 
 # ---------------------------------------------------------------------------

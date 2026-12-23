@@ -64,6 +64,7 @@ export default function Map3D({
   onCenterChange,
   onDriveFinish,
   onOffRoute,
+  onDrivePosition,
   simulatedPosition = null,
   simulationEnabled = false,
   simulationBearing = 0,
@@ -82,6 +83,7 @@ export default function Map3D({
   onCenterChange?: (lat: number, lon: number) => void;
   onDriveFinish?: () => void;
   onOffRoute?: (lat: number, lon: number) => void;
+  onDrivePosition?: (lat: number, lon: number) => void;
   /** Simulated [lon, lat] position for auto-drive testing (no physical movement needed). */
   simulatedPosition?: [number, number] | null;
   /** When true, ignores real GPS and moves the drive puck along the route automatically. */
@@ -99,6 +101,7 @@ export default function Map3D({
   const onCenterChangeRef = useRef(onCenterChange);
   const onDriveFinishRef = useRef(onDriveFinish);
   const onOffRouteRef = useRef(onOffRoute);
+  const onDrivePositionRef = useRef(onDrivePosition);
   const destinationRef = useRef(destPoint);
   const simulatedPositionRef = useRef<[number, number] | null>(null);
   const simulationEnabledRef = useRef(false);
@@ -115,6 +118,7 @@ export default function Map3D({
   onCenterChangeRef.current = onCenterChange;
   onDriveFinishRef.current = onDriveFinish;
   onOffRouteRef.current = onOffRoute;
+  onDrivePositionRef.current = onDrivePosition;
   destinationRef.current = destPoint;
   simulatedPositionRef.current = simulatedPosition;
   simulationEnabledRef.current = simulationEnabled;
@@ -163,18 +167,19 @@ export default function Map3D({
         layout: { visibility: showHeatmap ? "visible" : "none" },
         paint: {
           "heatmap-weight": ["coalesce", ["get", "risk"], 0.4],
-          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 10, 1.2, 16, 2.5],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 6, 0.8, 10, 1.2, 16, 2.5],
           "heatmap-color": [
             "interpolate",
             ["linear"],
             ["heatmap-density"],
             0, "rgba(34,211,238,0)",
-            0.3, "rgba(56,189,248,0.45)",
-            0.6, "rgba(245,158,11,0.65)",
-            1, "rgba(239,68,68,0.85)",
+            0.2, "rgba(34,211,238,0.25)",
+            0.4, "rgba(56,189,248,0.45)",
+            0.65, "rgba(245,158,11,0.7)",
+            1, "rgba(239,68,68,0.9)",
           ],
-          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 10, 22, 16, 48],
-          "heatmap-opacity": 0.75,
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 6, 18, 8, 26, 10, 32, 14, 42, 16, 52],
+          "heatmap-opacity": 0.78,
         },
       });
     }
@@ -629,6 +634,7 @@ export default function Map3D({
 
     const updatePosition = (current: [number, number], source: "gps" | "sim") => {
       if (finished) return;
+      onDrivePositionRef.current?.(current[1], current[0]);
       const activeRoute = routesRef.current.find((route) => route.label === "Safest") || routesRef.current[0];
       const activeCoords = activeRoute?.coords?.length ? activeRoute.coords : coords;
       let nearestIndex = 0;

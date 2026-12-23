@@ -144,3 +144,51 @@ class HazardVote(Base):
     voter_key = Column(String(64), nullable=False)
     vote = Column(String(16), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class PushSubscription(Base):
+    """Web Push subscription for area-based hazard alerts."""
+
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint = Column(Text, nullable=False)
+    p256dh = Column(Text, nullable=False)
+    auth = Column(Text, nullable=False)
+    area_lat = Column(Float, nullable=True)
+    area_lon = Column(Float, nullable=True)
+    radius_m = Column(Float, default=5000.0, nullable=False)
+    active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    user = relationship("User")
+
+
+class DispatchAssignment(Base):
+    """Municipal dispatch assignment for a hazard cluster."""
+
+    __tablename__ = "dispatch_assignments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    cluster_id = Column(Integer, ForeignKey("hazard_clusters.id", ondelete="CASCADE"), nullable=False, index=True)
+    assigned_to_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    assigned_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(32), default="assigned", nullable=False)  # assigned | in_progress | resolved | rejected
+    notes = Column(Text, nullable=True)
+    assigned_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AuthorityZone(Base):
+    """Municipal coverage zone (polygon) for scoped dispatch."""
+
+    __tablename__ = "authority_zones"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
+    geom = Column(Geometry("POLYGON", srid=4326), nullable=False)
+    created_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

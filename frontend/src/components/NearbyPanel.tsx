@@ -15,6 +15,8 @@ const RADIUS_OPTIONS = [
   { label: "1 km", meters: 1000 },
   { label: "3 km", meters: 3000 },
   { label: "5 km", meters: 5000 },
+  { label: "25 km", meters: 25000 },
+  { label: "50 km", meters: 50000 },
 ];
 
 export default function NearbyPanel({

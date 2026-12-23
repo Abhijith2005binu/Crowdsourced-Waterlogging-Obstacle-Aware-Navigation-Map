@@ -26,6 +26,50 @@ from app.models.schemas import RoadEdge, HazardCluster
 from app.services.forecast import load_forecast_model, predict_risk_scores
 
 
+# ---------------------------------------------------------------------------
+# Vehicle profiles (base speed m/s, flood tolerance, penalty sensitivity)
+# ---------------------------------------------------------------------------
+VEHICLE_PROFILES = {
+    "car": {
+        "base_speed_mps": 12.5,  # 45 km/h
+        "max_severity": "ankle-deep",  # cannot safely pass knee-deep+
+        "severity_multiplier": 1.0,
+        "name": "Car",
+    },
+    "bike": {
+        "base_speed_mps": 8.3,  # 30 km/h
+        "max_severity": "wet",  # two-wheeler, avoid even ankle-deep
+        "severity_multiplier": 1.3,
+        "name": "Two-wheeler / Bike",
+    },
+    "bus": {
+        "base_speed_mps": 9.7,  # 35 km/h
+        "max_severity": "ankle-deep",
+        "severity_multiplier": 0.9,  # large vehicle, stable but slow
+        "name": "Bus",
+    },
+    "ambulance": {
+        "base_speed_mps": 15.3,  # 55 km/h with priority
+        "max_severity": "knee-deep",
+        "severity_multiplier": 0.7,  # priority routing, lower penalty
+        "name": "Ambulance",
+    },
+}
+
+_SEVERITY_RANK = {
+    "wet": 1,
+    "ankle": 2,
+    "ankle-deep": 2,
+    "severe_pothole": 2,
+    "fallen_tree": 3,
+    "knee": 4,
+    "knee-deep": 4,
+    "landslide": 4,
+    "roadblock": 5,
+    "impassable": 6,
+}
+
+
 def _severity_weight(severity: str) -> float:
     mapping = {
         "wet": 0.3,
@@ -40,6 +84,18 @@ def _severity_weight(severity: str) -> float:
         "severe_pothole": 0.4,
     }
     return mapping.get(severity.lower().strip(), 0.3) if severity else 0.3
+
+
+def _time_factor(hour: int | None) -> float:
+    """Rush-hour / night multiplier on travel cost (1.0 = neutral)."""
+    if hour is None:
+        return 1.0
+    # Morning rush 7-10, evening rush 17-21; night 0-5 slight discount
+    if 7 <= hour <= 10 or 17 <= hour <= 21:
+        return 1.25
+    if 0 <= hour <= 5:
+        return 0.9
+    return 1.0
 
 
 def _freshness(updated_at) -> float:
@@ -81,12 +137,16 @@ def _point_to_route_distance_m(lon: float, lat: float, path: List[List[float]]) 
 def _edge_cost(
     edge, clusters, A: float, geoms_by_id: Dict | None = None,
     proactive: bool = False, future_risk: float | None = None,
+    vehicle_type: str = "car", time_factor: float = 1.0,
 ) -> float:
     if geoms_by_id is None:
         geoms_by_id = {}
+    profile = VEHICLE_PROFILES.get(vehicle_type, VEHICLE_PROFILES["car"])
     base = edge.length_m * edge.base_cost
     penalty_sum = 0.0
     edge_coords = geoms_by_id.get(edge.id, [])
+    max_severity = profile["max_severity"]
+    max_rank = _SEVERITY_RANK.get(max_severity, 2)
     for c in clusters:
         # Penalty applies if cluster is on this edge OR within 60m of it
         on_edge = getattr(c, "edge_id", None) == edge.id
@@ -100,8 +160,15 @@ def _edge_cost(
         if (on_edge or near_edge) and c.status in ("PROVISIONAL", "TRUSTED"):
             sev = _severity_weight(c.severity)
             fresh = _freshness(c.updated_at)
+            sev_rank = _SEVERITY_RANK.get(c.severity.lower().strip(), 1)
+            # Vehicle cannot pass hazards above its max severity -> strong penalty
+            blocked = sev_rank > max_rank
+            vehicle_penalty = 5.0 if blocked else 0.0
             # Stronger penalty so safest route actually detours around hazards
-            penalty_sum += A * sev * c.trust * fresh
+            penalty_sum += (
+                A * sev * c.trust * fresh * profile["severity_multiplier"]
+                + vehicle_penalty
+            )
     if proactive:
         elev = getattr(edge, "elevation_m", 50.0) or 50.0
         # Low-lying road segments receive a mild proactive risk multiplier
@@ -112,7 +179,7 @@ def _edge_cost(
             penalty_sum += A * 0.4 * hf
         if future_risk is not None:
             penalty_sum += A * 2.0 * max(0.0, min(1.0, future_risk))
-    return base * (1.0 + penalty_sum)
+    return base * (1.0 + penalty_sum) * time_factor
 
 
 def _node_key(lon: float, lat: float) -> Tuple[float, float]:
@@ -357,6 +424,8 @@ async def _google_routes_fallback(
     roads_by_id: Dict[int, RoadEdge] | None = None,
     geoms_by_id: Dict[int, List[Tuple[float, float]]] | None = None,
     rainfall_mm: float = 16.0,
+    vehicle_type: str = "car",
+    departure_hour: int | None = None,
 ):
     """Fetch a road-following route from Google Routes API when configured."""
     api_key = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
@@ -546,6 +615,8 @@ async def _road_route_fallback(
     A: float,
     proactive: bool = False,
     rainfall_mm: float = 16.0,
+    vehicle_type: str = "car",
+    departure_hour: int | None = None,
 ):
     """Use Google Routes, then OSRM, when the local graph cannot cover the trip."""
     try:
@@ -553,6 +624,8 @@ async def _road_route_fallback(
             origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
             proactive=proactive,
             rainfall_mm=rainfall_mm,
+            vehicle_type=vehicle_type,
+            departure_hour=departure_hour,
         )
         if google_routes:
             fastest, safest = google_routes
@@ -614,6 +687,8 @@ async def compute_routes(
     A: float = 5.0,
     proactive: bool = False,
     rainfall_mm: float = 16.0,
+    vehicle_type: str = "car",
+    departure_hour: int | None = None,
 ):
     """Return (fastest_route, safest_route) dicts."""
     result = await session.execute(
@@ -654,6 +729,8 @@ async def compute_routes(
                 proactive=proactive,
                 roads_by_id={e.id: e for e in edges}, geoms_by_id=geoms_by_id,
                 rainfall_mm=rainfall_mm,
+                vehicle_type=vehicle_type,
+                departure_hour=departure_hour,
             )
             if google_routes:
                 return google_routes
@@ -661,7 +738,11 @@ async def compute_routes(
             pass
 
     if not edges:
-        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
+        return await _road_route_fallback(
+            origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
+            proactive=proactive, rainfall_mm=rainfall_mm,
+            vehicle_type=vehicle_type, departure_hour=departure_hour,
+        )
 
     adj, edge_by_id = _build_vertex_graph(edges, geoms_by_id)
     nodes = list(adj.keys())
@@ -671,11 +752,15 @@ async def compute_routes(
     # Beyond a short approach distance, the local graph is not representative;
     # request complete road-following geometry instead of drawing a corridor.
     if start_node is None or goal_node is None or start_snap_m > 150 or goal_snap_m > 150:
-        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
+        return await _road_route_fallback(
+            origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
+            proactive=proactive, rainfall_mm=rainfall_mm,
+            vehicle_type=vehicle_type, departure_hour=departure_hour,
+        )
 
     fastest_eids, fastest_nodes, fastest_cost = _dijkstra_nodes(
         adj, edge_by_id, start_node, goal_node,
-        lambda e: e.length_m * e.base_cost,
+        lambda e: e.length_m * e.base_cost * _time_factor(departure_hour),
     )
     future_risks = {}
     if proactive:
@@ -683,22 +768,28 @@ async def compute_routes(
         for c in clusters:
             if c.edge_id is not None:
                 counts[c.edge_id] = counts.get(c.edge_id, 0) + 1
-        forecast_hour = (datetime.now(timezone.utc).hour + 3) % 24
+        forecast_hour = departure_hour if departure_hour is not None else (datetime.now(timezone.utc).hour + 3) % 24
         predicted = predict_risk_scores([
             (counts.get(e.id, 0), float(e.elevation_m or 45.0), forecast_hour, rainfall_mm)
             for e in edges
         ])
         future_risks = {e.id: p for e, p in zip(edges, predicted)}
+    time_factor = _time_factor(departure_hour)
     safest_eids, safest_nodes, safest_weighted_cost = _dijkstra_nodes(
         adj, edge_by_id, start_node, goal_node,
         lambda e: _edge_cost(
             e, clusters, A, geoms_by_id, proactive=proactive,
             future_risk=future_risks.get(e.id),
+            vehicle_type=vehicle_type, time_factor=time_factor,
         ),
     )
 
     if not fastest_nodes and not safest_nodes:
-        return await _road_route_fallback(origin_lon, origin_lat, dest_lon, dest_lat, clusters, A, proactive, rainfall_mm)
+        return await _road_route_fallback(
+            origin_lon, origin_lat, dest_lon, dest_lat, clusters, A,
+            proactive=proactive, rainfall_mm=rainfall_mm,
+            vehicle_type=vehicle_type, departure_hour=departure_hour,
+        )
 
     def _physical_dist(eids: List[int]) -> float:
         return round(sum(edge_by_id[eid].length_m for eid in eids if eid in edge_by_id), 1)

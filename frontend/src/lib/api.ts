@@ -248,6 +248,12 @@ export const api = {
       body: JSON.stringify({ vote }),
     }).then((r) => json(r)),
 
+  submitHazardEvidence: (clusterId: number, form: FormData) =>
+    request(`/api/v1/hazards/${clusterId}/evidence`, {
+      method: "POST",
+      body: form,
+    }).then((r) => json(r)),
+
   // ---- Routing ----
   route: (
     originLat: number,
@@ -277,10 +283,14 @@ export const api = {
     lat: number,
     lon: number,
     horizonHours = 3,
-    radiusM = 2000
+    radiusM = 2000,
+    options?: { scope?: "local" | "kerala"; stepDeg?: number; maxPoints?: number }
   ): Promise<GeoJSON.FeatureCollection> =>
     request(
-      `/api/v1/predictions/heatmap?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}&radius_m=${radiusM}`
+      `/api/v1/predictions/heatmap?lat=${lat}&lon=${lon}&horizon_hours=${horizonHours}&radius_m=${radiusM}` +
+        `&scope=${options?.scope ?? "local"}` +
+        `${options?.stepDeg == null ? "" : `&step_deg=${options.stepDeg}`}` +
+        `${options?.maxPoints == null ? "" : `&max_points=${options.maxPoints}`}`
     ).then((r) => json(r)),
 
   // ---- Demo / Drill ----

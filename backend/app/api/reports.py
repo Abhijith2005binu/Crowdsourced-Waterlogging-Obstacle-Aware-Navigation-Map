@@ -296,6 +296,12 @@ async def submit_report(
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
+        # Push alerts to subscribed users in the area
+        try:
+            from app.api.subscriptions import deliver_push_for_cluster
+            await deliver_push_for_cluster(session, cluster, lat, lon, cluster.status)
+        except Exception:
+            pass
 
     return {
         "report_id": report.id,

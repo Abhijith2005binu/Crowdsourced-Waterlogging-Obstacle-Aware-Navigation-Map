@@ -10,6 +10,8 @@ export default function ForecastToggle({
   onToggleProactive,
   showHeatmap,
   onToggleHeatmap,
+  heatmapScope,
+  onHeatmapScopeChange,
   risk,
   riskBasis,
   rainfallSource,
@@ -22,6 +24,8 @@ export default function ForecastToggle({
   onToggleProactive: (val: boolean) => void;
   showHeatmap: boolean;
   onToggleHeatmap: () => void;
+  heatmapScope: "local" | "kerala";
+  onHeatmapScopeChange: (scope: "local" | "kerala") => void;
   risk: number | null;
   riskBasis?: string | null;
   rainfallSource?: string | null;
@@ -53,7 +57,7 @@ export default function ForecastToggle({
         </button>
       </div>
 
-      <div className="flex items-center justify-between text-[11px] text-slate-300 mb-3">
+      <div className="flex items-center justify-between text-[11px] text-slate-300 mb-2">
         <label className="flex items-center gap-2 cursor-pointer select-none">
           <input
             type="checkbox"
@@ -71,6 +75,34 @@ export default function ForecastToggle({
             Area {Math.round(risk * 100)}% (+3h) {riskBasis === "trained_model" ? "ML" : "Estimate"}
           </span>
         )}
+      </div>
+
+      <div className="flex items-center gap-1.5 mb-3">
+        <span className="text-[10px] text-slate-400 mr-1">Coverage</span>
+        <button
+          type="button"
+          onClick={() => onHeatmapScopeChange("kerala")}
+          className={`px-2 py-1 rounded text-[10px] border transition ${
+            heatmapScope === "kerala"
+              ? "bg-cyan-600 border-cyan-500 text-white font-semibold"
+              : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500"
+          }`}
+          title="Generate heatmap grid across the entire Kerala region"
+        >
+          All Kerala
+        </button>
+        <button
+          type="button"
+          onClick={() => onHeatmapScopeChange("local")}
+          className={`px-2 py-1 rounded text-[10px] border transition ${
+            heatmapScope === "local"
+              ? "bg-cyan-600 border-cyan-500 text-white font-semibold"
+              : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500"
+          }`}
+          title="Generate heatmap around current map center"
+        >
+          Local
+        </button>
       </div>
 
       <div className="flex gap-2">

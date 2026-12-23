@@ -4,20 +4,31 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
 import os
+import uuid
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 from geoalchemy2 import Geography
 from pydantic import BaseModel
 from sqlalchemy import cast, func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import SessionDep, UserDep
+from app.middleware.security import limiter
 from app.models.schemas import HazardAuditLog, HazardCluster, HazardVote, Report, User
-from app.services.privacy import coarsen_coordinates
-from app.services.trust_engine import W_PEER, decay_trust, lifecycle_status, should_resolve
+from app.services.clustering import haversine_m
+from app.services.privacy import blur_private_regions, coarsen_coordinates, extract_exif, strip_identifying_exif
+from app.services.trust_engine import W_PEER, compute_trust, decay_trust, lifecycle_status, should_resolve
+from app.services.vision import run_vision_prechecks
 
 router = APIRouter()
+
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "./uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+EXT_MAP = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+MAX_IMAGE_MB = 8
 
 
 class VotePayload(BaseModel):
@@ -290,6 +301,13 @@ async def vote_hazard(
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
     )
+    # Push alerts when status becomes PROVISIONAL/TRUSTED
+    if c.status in ("PROVISIONAL", "TRUSTED"):
+        try:
+            from app.api.subscriptions import deliver_push_for_cluster
+            await deliver_push_for_cluster(session, c, lat, lon, c.status)
+        except Exception:
+            pass
 
     return {
         "id": c.id,
@@ -299,4 +317,234 @@ async def vote_hazard(
         "clear_votes": c.clear_votes,
         "lat": lat,
         "lon": lon,
+    }
+
+
+def _validate_coordinates(lat: float, lon: float) -> None:
+    if not (-90.0 <= lat <= 90.0):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid latitude")
+    if not (-180.0 <= lon <= 180.0):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid longitude")
+
+
+async def _ensure_user_id(session: SessionDep, user: dict) -> int | None:
+    raw_id = user.get("user_id")
+    if raw_id and str(raw_id).isdigit():
+        existing = await session.get(User, int(raw_id))
+        if existing:
+            return existing.id
+    pseudonym = user.get("pseudonym")
+    if not pseudonym:
+        return None
+    res = await session.execute(select(User).where(User.pseudonym == pseudonym).limit(1))
+    u = res.scalar_one_or_none()
+    if u is None:
+        u = User(pseudonym=pseudonym, reputation=1.0, report_count=0)
+        session.add(u)
+        await session.flush()
+    return u.id
+
+
+@router.post("/hazards/{cluster_id}/evidence", summary="Upload pass-by evidence photo for a hazard (optional)")
+@limiter.limit("10/minute")
+async def upload_hazard_evidence(
+    request: Request,
+    cluster_id: int,
+    session: SessionDep,
+    user: UserDep,
+    lat: float = Form(...),
+    lon: float = Form(...),
+    note: str | None = Form(None),
+    vote: Literal["confirm", "clear", "none"] = Form("none"),
+    image: UploadFile = File(...),
+):
+    """Attach an optional photo evidence to an existing hazard cluster.
+
+    This is used when a user passes by a reported hazard and wants to confirm/clear it
+    with fresh evidence. Evidence increases trust/support (confirm) or helps resolve (clear).
+    """
+    _validate_coordinates(lat, lon)
+    if image.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Unsupported image type")
+    contents = await image.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Uploaded image is empty")
+    if len(contents) > MAX_IMAGE_MB * 1024 * 1024:
+        raise HTTPException(status_code=400, detail=f"Image exceeds {MAX_IMAGE_MB} MB")
+
+    res = await session.execute(
+        select(
+            HazardCluster,
+            func.ST_Y(HazardCluster.geom).label("clat"),
+            func.ST_X(HazardCluster.geom).label("clon"),
+        ).where(HazardCluster.id == cluster_id).with_for_update()
+    )
+    row = res.first()
+    if not row:
+        raise HTTPException(404, "Hazard cluster not found")
+    c = row.HazardCluster
+    clat = float(row.clat)
+    clon = float(row.clon)
+    if c.status == "RESOLVED":
+        raise HTTPException(409, "This hazard has already been resolved")
+
+    # Require the user to be near the hazard (pass-by confirmation)
+    dist_m = haversine_m(lat, lon, clat, clon)
+    if dist_m > 250.0:
+        raise HTTPException(400, f"You must be near the hazard to upload pass-by evidence (distance {dist_m:.0f}m)")
+
+    # Recent hashes for duplicate check
+    recent_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    phash_rows = await session.execute(
+        select(Report.image_phash).where(
+            Report.image_phash.isnot(None),
+            Report.created_at >= recent_cutoff,
+        )
+    )
+    existing_phashes = [r[0] for r in phash_rows.all() if r[0]]
+
+    ext = EXT_MAP.get(image.content_type, ".jpg")
+    safe_name = f"{uuid.uuid4().hex}{ext}"
+    image_path = os.path.join(UPLOAD_DIR, safe_name)
+    with open(image_path, "wb") as f:
+        f.write(contents)
+
+    exif = extract_exif(image_path)
+    privacy_flags = {k: v for k, v in exif.items() if k != "gps"}
+    privacy_flags["privacy_blur"] = blur_private_regions(image_path)
+    clean_path = image_path + ".clean" + ext
+    strip_identifying_exif(image_path, clean_path)
+    os.replace(clean_path, image_path)
+
+    vision = await run_vision_prechecks(image_path, existing_phashes=existing_phashes)
+    if vision.get("rejected"):
+        try:
+            os.remove(image_path)
+        except OSError:
+            pass
+        raise HTTPException(400, f"Image rejected: {', '.join(vision.get('flags', []))}")
+
+    db_user_id = await _ensure_user_id(session, user)
+    now = datetime.now(timezone.utc)
+    cnn_prob = float(vision.get("cnn_prob", 0.0) or 0.0)
+    geo_time_score = 0.85  # user is physically near hazard; evidence is timely by definition
+    # Mild proximity bonus/penalty
+    if dist_m <= 60:
+        geo_time_score = 0.95
+    elif dist_m > 150:
+        geo_time_score = 0.75
+
+    # Persist as a report linked to this cluster/edge; this is auditable evidence.
+    report = Report(
+        user_id=db_user_id,
+        edge_id=c.edge_id,
+        geom=f"SRID=4326;POINT({lon} {lat})",
+        image_url=f"/uploads/{safe_name}",
+        image_phash=vision.get("phash"),
+        obstacle_type=c.obstacle_type,
+        reported_severity=c.severity,
+        taken_at=now,
+        cnn_prob=cnn_prob,
+        predicted_depth=vision.get("predicted_depth", 0.0),
+        meta_flags={**privacy_flags, "vision_flags": vision.get("flags", []), "pass_by_evidence": True, "distance_to_cluster_m": round(dist_m, 1), "note": (note or "")[:200]},
+        geo_time_score=geo_time_score,
+    )
+    session.add(report)
+    if db_user_id:
+        db_user = await session.get(User, db_user_id)
+        if db_user:
+            db_user.report_count += 1
+    await session.flush()
+
+    # Update cluster trust/support based on evidence (+ optional vote semantics).
+    before_trust = c.trust
+    before_status = c.status
+    c.support += 1
+    c.updated_at = now
+    c.expires_at = now + timedelta(hours=2)
+
+    if vote == "confirm":
+        c.confirmations += 1
+    elif vote == "clear":
+        c.clear_votes += 1
+
+    # Recompute trust with stronger evidence weight.
+    # Use duplicate/support saturation + net peer confirmations.
+    D = min(1.0, c.support / 5.0)
+    net_votes = max(0, c.confirmations - c.clear_votes)
+    P = min(1.0, net_votes / 3.0)
+    evidence_trust = compute_trust(
+        image_conf=max(cnn_prob, 0.55),  # real pass-by photo gets a confidence floor
+        geo_time=geo_time_score,
+        duplicate_support=D,
+        peer_confirm=P,
+    )
+    # Blend to avoid wild swings but ensure evidence increases confidence.
+    if vote == "clear":
+        # Clear vote with evidence reduces trust more decisively.
+        c.trust = max(0.0, min(1.0, (c.trust * 0.55) + (evidence_trust * 0.15)))
+        if should_resolve(c.status, c.trust, c.updated_at, c.clear_votes, c.confirmations):
+            c.status = "RESOLVED"
+            c.trust = max(0.0, round(c.trust * 0.4, 3))
+            clat_c, clon_c = coarsen_coordinates(clat, clon)
+            c.geom = f"SRID=4326;POINT({clon_c} {clat_c})"
+            clat, clon = clat_c, clon_c
+        else:
+            c.status = lifecycle_status(c.trust)
+    else:
+        c.trust = max(c.trust, min(1.0, (c.trust * 0.6) + (evidence_trust * 0.4) + 0.05))
+        c.status = lifecycle_status(c.trust)
+
+    session.add(
+        HazardAuditLog(
+            cluster_id=c.id,
+            stage="evidence",
+            details={
+                "report_id": report.id,
+                "image_url": report.image_url,
+                "cnn_prob": round(cnn_prob, 3),
+                "geo_time_score": geo_time_score,
+                "distance_m": round(dist_m, 1),
+                "vote": vote,
+                "trust_before": round(before_trust, 3),
+                "trust_after": round(c.trust, 3),
+                "status_before": before_status,
+                "status_after": c.status,
+                "support": c.support,
+            },
+        )
+    )
+    await session.commit()
+    await session.refresh(c)
+    await session.refresh(report)
+
+    from app.main import manager
+    await manager.broadcast(
+        {
+            "type": "hazard_alert",
+            "cluster_id": c.id,
+            "edge_id": c.edge_id,
+            "status": c.status,
+            "trust": round(c.trust, 3),
+            "severity": c.severity,
+            "obstacle_type": c.obstacle_type,
+            "support": c.support,
+            "confirmations": c.confirmations,
+            "clear_votes": c.clear_votes,
+            "lat": clat,
+            "lon": clon,
+            "updated_at": now.isoformat(),
+        }
+    )
+
+    return {
+        "ok": True,
+        "cluster_id": c.id,
+        "report_id": report.id,
+        "image_url": report.image_url,
+        "status": c.status,
+        "trust": round(c.trust, 3),
+        "support": c.support,
+        "confirmations": c.confirmations,
+        "clear_votes": c.clear_votes,
     }
