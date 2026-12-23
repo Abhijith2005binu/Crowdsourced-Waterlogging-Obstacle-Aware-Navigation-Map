@@ -106,8 +106,10 @@ class FloodObstacleDataset(Dataset):
         arr = np.array(img)
 
         if self.augment:
-            # Random brightness / contrast
+            # Random horizontal flip + brightness / contrast
             pil = Image.fromarray(arr)
+            if random.random() < 0.5:
+                pil = pil.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             pil = ImageEnhance.Brightness(pil).enhance(random.uniform(0.7, 1.3))
             pil = ImageEnhance.Contrast(pil).enhance(random.uniform(0.7, 1.3))
             arr = np.array(pil)

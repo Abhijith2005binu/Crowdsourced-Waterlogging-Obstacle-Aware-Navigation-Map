@@ -65,14 +65,32 @@ def train(
 
     model = build_model(model_name, num_classes).to(device)
 
-    # Weighted cross-entropy favouring recall on flooded class
-    class_weights = torch.ones(num_classes, device=device)
+    # Inverse-frequency class weights with a mild recall boost on flooded
+    counts = np.zeros(num_classes, dtype=np.float32)
+    for _, cls_idx, _ in train_dl.dataset.samples:
+        counts[cls_idx] += 1.0
+    total_samples = max(1.0, counts.sum())
+    weights_np = np.where(counts > 0, total_samples / (num_classes * counts), 1.0)
     flooded_idx = CLASS_NAMES.index("flooded")
-    class_weights[flooded_idx] = 2.0  # penalise missed floods more
-    criterion = nn.CrossEntropyLoss(weight=class_weights)
-    optimizer = torch.optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=lr)
+    weights_np[flooded_idx] *= 1.35
+    class_weights = torch.tensor(weights_np, dtype=torch.float32, device=device)
+
+    criterion = nn.CrossEntropyLoss(weight=class_weights, label_smoothing=0.05)
+
+    # Differential learning rate: lower LR for unfrozen backbone blocks, higher LR for head
+    head_params = list(model.classifier.parameters())
+    head_ids = {id(p) for p in head_params}
+    backbone_params = [p for p in model.parameters() if p.requires_grad and id(p) not in head_ids]
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": backbone_params, "lr": lr * 0.2},
+            {"params": head_params, "lr": lr},
+        ],
+        weight_decay=1e-2,
+    )
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
+    best_score = -1.0
     best_val = 0.0
     for epoch in range(epochs):
         model.train()
@@ -83,31 +101,48 @@ def train(
             logits = model(x)
             loss = criterion(logits, y)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=2.0)
             optimizer.step()
             train_loss += loss.item() * x.size(0)
-        train_loss /= len(train_dl.dataset)
+        train_loss /= max(1, len(train_dl.dataset))
 
-        # Validation
+        # Validation: compute accuracy + macro F1
         model.eval()
-        correct = 0
-        total = 0
+        all_preds, all_labels = [], []
         with torch.no_grad():
             for x, y in val_dl:
-                x, y = x.to(device), y.to(device)
+                x = x.to(device)
                 logits = model(x)
-                pred = logits.argmax(1)
-                correct += (pred == y).sum().item()
-                total += y.size(0)
-        val_acc = correct / max(1, total)
+                all_preds.append(logits.argmax(1).cpu().numpy())
+                all_labels.append(y.numpy())
+        preds = np.concatenate(all_preds) if all_preds else np.array([], dtype=int)
+        labels = np.concatenate(all_labels) if all_labels else np.array([], dtype=int)
+        val_acc = float((preds == labels).mean()) if len(labels) else 0.0
+
+        f1s = []
+        for c in range(num_classes):
+            tp = int(((preds == c) & (labels == c)).sum())
+            fp = int(((preds == c) & (labels != c)).sum())
+            fn = int(((preds != c) & (labels == c)).sum())
+            p = tp / (tp + fp) if (tp + fp) else 0.0
+            r = tp / (tp + fn) if (tp + fn) else 0.0
+            f1s.append((2 * p * r / (p + r)) if (p + r) else 0.0)
+        macro_f1 = float(np.mean(f1s))
         scheduler.step()
 
-        print(f"Epoch {epoch+1}/{epochs} train_loss={train_loss:.4f} val_acc={val_acc:.4f}")
-        if val_acc > best_val:
+        print(
+            f"Epoch {epoch+1}/{epochs} train_loss={train_loss:.4f} "
+            f"val_acc={val_acc:.4f} val_macro_f1={macro_f1:.4f}"
+        )
+        # Checkpoint by balanced accuracy + macro F1
+        score = 0.5 * val_acc + 0.5 * macro_f1
+        if score > best_score:
+            best_score = score
             best_val = val_acc
             torch.save(model.state_dict(), save_path)
             print(f"  -> saved best model to {save_path}")
 
-    print(f"Best val acc: {best_val:.4f}")
+    print(f"Best val acc: {best_val:.4f} (combined score: {best_score:.4f})")
     return model
 
 
