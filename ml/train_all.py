@@ -45,6 +45,7 @@ def main() -> None:
     py = sys.executable
 
     if not args.skip_vision:
+        vision_data = os.path.abspath(args.vision_data)
         pth = os.path.join(MODELS_DIR, "model.pth")
         cal_pth = os.path.join(MODELS_DIR, "calibrated_model.pth")
         onnx_path = os.path.join(MODELS_DIR, "model.onnx")
@@ -52,7 +53,7 @@ def main() -> None:
 
         train_cmd = [
             py, "train.py",
-            "--data-root", args.vision_data,
+            "--data-root", vision_data,
             "--model", args.vision_model,
             "--epochs", str(args.epochs),
             "--batch-size", str(args.batch_size),
@@ -65,7 +66,7 @@ def main() -> None:
         _run([
             py, "calibrate.py",
             "--model-path", pth,
-            "--data-root", args.vision_data,
+            "--data-root", vision_data,
             "--model", args.vision_model,
             "--out-path", cal_pth,
         ], cwd=VISION_DIR)
@@ -81,7 +82,7 @@ def main() -> None:
         _run([
             py, "evaluate.py",
             "--onnx-path", onnx_path,
-            "--data-root", args.vision_data,
+            "--data-root", vision_data,
             "--out-dir", eval_dir,
         ], cwd=VISION_DIR)
 

@@ -1,103 +1,103 @@
 {
   "model": "onnx:model.onnx",
-  "samples": 30,
-  "accuracy": 0.3333,
-  "ece": 0.1388,
-  "macro_precision": 0.287,
-  "macro_recall": 0.3333,
-  "macro_f1": 0.2802,
+  "samples": 27,
+  "accuracy": 0.5556,
+  "ece": 0.3674,
+  "macro_precision": 0.4806,
+  "macro_recall": 0.5444,
+  "macro_f1": 0.5069,
   "latency_ms": {
-    "mean_per_image": 3.861,
-    "p50_per_image": 3.861,
-    "p95_per_image": 3.861,
-    "images_per_sec": 259.0
+    "mean_per_image": 6.51,
+    "p50_per_image": 6.51,
+    "p95_per_image": 6.51,
+    "images_per_sec": 153.62
   },
   "per_class": {
     "flooded": {
-      "precision": 0.25,
-      "recall": 0.2,
-      "f1": 0.2222,
-      "support": 5
+      "precision": 0.5,
+      "recall": 0.6667,
+      "f1": 0.5714,
+      "support": 6
     },
     "wet": {
-      "precision": 1.0,
-      "recall": 0.8,
-      "f1": 0.8889,
-      "support": 5
-    },
-    "dry_road": {
       "precision": 0.0,
       "recall": 0.0,
       "f1": 0.0,
+      "support": 4
+    },
+    "dry_road": {
+      "precision": 0.5,
+      "recall": 0.6,
+      "f1": 0.5455,
       "support": 5
     },
     "fallen_tree": {
-      "precision": 0.25,
-      "recall": 0.2,
-      "f1": 0.2222,
-      "support": 5
+      "precision": 0.75,
+      "recall": 0.75,
+      "f1": 0.75,
+      "support": 4
     },
     "roadblock": {
-      "precision": 0.2222,
-      "recall": 0.8,
-      "f1": 0.3478,
-      "support": 5
+      "precision": 0.3333,
+      "recall": 0.25,
+      "f1": 0.2857,
+      "support": 4
     },
     "pothole": {
-      "precision": 0.0,
-      "recall": 0.0,
-      "f1": 0.0,
-      "support": 5
+      "precision": 0.8,
+      "recall": 1.0,
+      "f1": 0.8889,
+      "support": 4
     }
   },
   "confusion_matrix": [
     [
+      4,
+      0,
       1,
       0,
-      0,
-      0,
-      4,
+      1,
       0
     ],
     [
       1,
-      4,
-      0,
-      0,
-      0,
-      0
-    ],
-    [
-      1,
-      0,
       0,
       2,
-      2,
+      0,
+      1,
+      0
+    ],
+    [
+      1,
+      0,
+      3,
+      0,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      0,
+      3,
+      0,
+      0
+    ],
+    [
+      1,
+      1,
+      0,
+      1,
+      1,
       0
     ],
     [
       0,
       0,
       0,
-      1,
-      4,
-      0
-    ],
-    [
       0,
       0,
-      0,
-      1,
-      4,
-      0
-    ],
-    [
-      1,
-      0,
-      0,
-      0,
-      4,
-      0
+      4
     ]
   ],
   "class_names": [

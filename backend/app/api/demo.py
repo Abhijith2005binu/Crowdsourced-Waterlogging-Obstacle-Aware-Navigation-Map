@@ -14,8 +14,8 @@ router = APIRouter()
 @router.post("/demo/simulate-drill", summary="Inject a live simulated knee-deep waterlogging drill")
 async def simulate_drill(
     session: SessionDep,
-    lat: float = Query(28.6139),
-    lon: float = Query(77.2090),
+    lat: float = Query(8.9142),
+    lon: float = Query(76.6320),
     severity: str = Query("knee-deep"),
     obstacle_type: str = Query("waterlogging"),
 ):

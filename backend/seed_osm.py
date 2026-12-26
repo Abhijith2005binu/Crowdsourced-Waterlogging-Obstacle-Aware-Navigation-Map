@@ -2,7 +2,7 @@
 and seed historical waterlogging hotspots.
 
 Seeds intersection-to-intersection road segments so Dijkstra routing finds
-real detours around flooded stretches. Supports both Delhi and Kollam (TKMCE).
+real detours around flooded stretches. Supports Kollam (TKMCE) and Kottayam.
 """
 
 import argparse
@@ -186,10 +186,10 @@ async def seed(place: str | list[str] | None, dist_m: int, use_synthetic: bool):
 
         if use_synthetic:
             # Explicit demo-only network. Never overwrite a non-empty database.
-            delhi_edges = _synthetic_grid(28.6139, 77.2090, prefix="del", size_m=max(dist_m, 1200), spacing_m=120, base_elevation=215.0)
+            kottayam_edges = _synthetic_grid(9.5916, 76.5222, prefix="ktm", size_m=max(dist_m, 1200), spacing_m=120, base_elevation=22.0)
             kollam_edges = _synthetic_grid(8.9142, 76.6320, prefix="klm", size_m=max(dist_m, 1200), spacing_m=120, base_elevation=18.0)
-            edges = delhi_edges + kollam_edges
-            print(f"[seed] connected synthetic grids: {len(edges)} edges (Delhi + Kollam)")
+            edges = kottayam_edges + kollam_edges
+            print(f"[seed] connected synthetic grids: {len(edges)} edges (Kollam + Kottayam)")
 
         if edges:
             session.add_all(edges)
@@ -201,7 +201,7 @@ async def seed(place: str | list[str] | None, dist_m: int, use_synthetic: bool):
             edge.osm_way_id.startswith("osm_") for edge in edges
         )
         if has_osm:
-            synthetic_filter = "osm_way_id LIKE 'del_%' OR osm_way_id LIKE 'klm_%' OR osm_way_id LIKE 'syn_%'"
+            synthetic_filter = "osm_way_id LIKE 'del_%' OR osm_way_id LIKE 'ktm_%' OR osm_way_id LIKE 'klm_%' OR osm_way_id LIKE 'syn_%'"
             for table in ("reports", "hazard_clusters"):
                 geom_col = "geom"
                 await session.execute(text(f"""
@@ -218,10 +218,10 @@ async def seed(place: str | list[str] | None, dist_m: int, use_synthetic: bool):
             await session.execute(text(f"DELETE FROM road_edges WHERE {synthetic_filter}"))
 
         hotspots = [
-            # Delhi
-            (28.6145, 77.2096, "waterlogging", "knee-deep", 0.84, "TRUSTED"),
-            (28.6128, 77.2078, "road_obstacle", "fallen_tree", 0.76, "TRUSTED"),
-            (28.6115, 77.2102, "waterlogging", "ankle-deep", 0.56, "PROVISIONAL"),
+            # Kottayam (Town / Kodimatha / Baker Junction)
+            (9.5916, 76.5222, "waterlogging", "knee-deep", 0.84, "TRUSTED"),
+            (9.5895, 76.5205, "road_obstacle", "fallen_tree", 0.76, "TRUSTED"),
+            (9.5940, 76.5240, "waterlogging", "ankle-deep", 0.56, "PROVISIONAL"),
             # Kollam (TKM College area)
             (8.9142, 76.6325, "waterlogging", "knee-deep", 0.86, "TRUSTED"),
             (8.9130, 76.6308, "waterlogging", "ankle-deep", 0.58, "PROVISIONAL"),

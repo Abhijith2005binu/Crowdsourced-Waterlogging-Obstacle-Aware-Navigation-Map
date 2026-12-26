@@ -25,7 +25,7 @@ import { useWebSocket, type HazardAlert } from "./lib/useWebSocket";
 
 const CITIES = {
   kollam: { label: "Kollam (TKMCE)", lat: 8.9142, lon: 76.632 },
-  delhi: { label: "New Delhi (CP)", lat: 28.6139, lon: 77.209 },
+  kottayam: { label: "Kottayam", lat: 9.5916, lon: 76.5222 },
 };
 
 const Map3D = lazy(() => import("./components/Map3D"));
@@ -90,7 +90,7 @@ function interpolateOnRoute(
 }
 
 export default function App() {
-  const [city, setCity] = useState<"kollam" | "delhi">("kollam");
+  const [city, setCity] = useState<"kollam" | "kottayam">("kollam");
   const [mapCenter, setMapCenter] = useState({ lat: 8.9142, lon: 76.632 });
   const [flyToTarget, setFlyToTarget] = useState<{
     lat: number;
@@ -425,7 +425,7 @@ export default function App() {
     };
   }, [driving, simulationEnabled, simulationSpeed]);
 
-  const handleCityChange = (nextCity: "kollam" | "delhi") => {
+  const handleCityChange = (nextCity: "kollam" | "kottayam") => {
     setCity(nextCity);
     const c = CITIES[nextCity];
     setMapCenter({ lat: c.lat, lon: c.lon });
@@ -434,8 +434,8 @@ export default function App() {
       setOriginText("8.91100, 76.62850");
       setDestText("8.91750, 76.63550");
     } else {
-      setOriginText("28.61050, 77.20550");
-      setDestText("28.61750, 77.21250");
+      setOriginText("9.58800, 76.51900");
+      setDestText("9.59550, 76.52600");
     }
     setRoutes([]);
     setRouteResult(null);
@@ -643,11 +643,11 @@ export default function App() {
         <div className="flex items-center gap-2">
           <select
             value={city}
-            onChange={(e) => handleCityChange(e.target.value as "kollam" | "delhi")}
+            onChange={(e) => handleCityChange(e.target.value as "kollam" | "kottayam")}
             className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none"
           >
             <option value="kollam">Kollam (TKMCE)</option>
-            <option value="delhi">New Delhi (CP)</option>
+            <option value="kottayam">Kottayam</option>
           </select>
 
           {accountName ? (

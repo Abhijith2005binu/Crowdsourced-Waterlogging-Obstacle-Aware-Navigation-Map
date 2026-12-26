@@ -332,7 +332,7 @@ export default function Map3D({
           { id: "terrain-hillshade", type: "hillshade", source: "dem" },
         ],
       },
-      center: [76.6320, 8.9142], // Kollam (TKMCE) default; user can switch to Delhi too
+      center: [76.6320, 8.9142], // Kollam (TKMCE) default; user can switch to Kottayam too
       zoom: 14.5,
       pitch: 55,
       bearing: -15,
